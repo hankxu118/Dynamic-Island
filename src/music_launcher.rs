@@ -4,7 +4,7 @@ use crate::paint::{self, Card, H};
 use crate::theme::{self, W};
 use eframe::egui::{self, Color32};
 use std::path::{Path,PathBuf};
-use crate::{avoidance::{Candidate,Picker}, model::Settings};
+use crate::{avoidance::Candidate, model::Settings};
 
 use std::sync::mpsc;
 use std::time::Instant;
@@ -49,7 +49,7 @@ impl Player {
     // Only check the filesystem on click. A manually selected desktop program
     // may move or disappear between launches. Keep the registered fallback.
     fn launch_target<'a>(&'a self, apps:&'a [(String,String)], exists:impl Fn(&Path)->bool) -> &'a Path {
-        if crate::MUSIC_ISLAND {
+        {
             for (path,_) in apps.iter().rev() {
                 if player_index(path)!=Some(self.index) {continue;}
                 let path=Path::new(path);
@@ -163,12 +163,12 @@ fn from_file(path:PathBuf)->Result<Candidate,&'static str>{
     let target=target.to_string_lossy().into_owned();
     let name=if shortcut {None}else{crate::system::executable_description(&target)}
         .unwrap_or_else(||path.file_stem().unwrap_or_default().to_string_lossy().into_owned());
-    Ok(Candidate{path:target.clone(),title:target,name,browser:false})
+    Ok(Candidate{path:target.clone(),title:target,name})
 }
 
 pub(crate) fn browse()->Result<Option<Candidate>,&'static str>{
     #[cfg(windows)]
-    return crate::system::pick_plugin_app().map_err(|_|crate::tr!("无法打开文件选择窗口","Could not open the file picker"))?.map(from_file).transpose();
+    return crate::system::pick_music_app().map_err(|_|crate::tr!("无法打开文件选择窗口","Could not open the file picker"))?.map(from_file).transpose();
     #[cfg(not(windows))]
     Err("仅支持 Windows")
 }
@@ -216,7 +216,7 @@ impl Launcher {
         }
         if let Some(index)=player_index(path) {
             if self.players.iter().any(|p| p.index==index &&
-                (!crate::MUSIC_ISLAND || crate::avoidance::same_app(&p.target.to_string_lossy(),path))) {
+                (crate::avoidance::same_app(&p.target.to_string_lossy(),path))) {
                 return Some(crate::tr!("已自动识别","Detected"));
             }
         }
@@ -235,38 +235,6 @@ impl Launcher {
         Ok(())
     }
 
-    pub(crate) fn settings(&mut self,ui:&mut egui::Ui,settings:&mut Settings,picker:&mut Picker){
-        use crate::extras::{settings_label,settings_card,settings_control_row_right,settings_hint};
-        #[cfg(windows)]
-        if !cfg!(test){self.update(ui.ctx());}
-        settings_label(ui,crate::tr!("音乐应用快捷入口","Music shortcuts"));
-        settings_card(ui,|ui|{
-            settings_control_row_right(ui,crate::tr!("手动添加","Custom apps"),|ui|{
-                if ui.button(crate::tr!("＋ 添加音乐应用","+ Add music app")).clicked(){picker.show(ui.ctx());}
-            });
-            settings_hint(ui,crate::tr!("没有歌曲时，音乐页先显示自动识别的播放器，再按添加顺序显示下列应用。每页最多 8 款，点标题旁的箭头翻页。","When no track is active, detected players appear first, followed by your apps in the order added. Use the arrows beside the title to browse eight per page."));
-            settings_hint(ui,crate::tr!("点击入口会打开播放器。是否自动播放由播放器设置决定。","Shortcuts open the player. Autoplay depends on the player’s settings."));
-            let mut remove=None;
-            for (i,(path,name)) in settings.music_apps.iter().enumerate(){
-                ui.separator();
-                ui.horizontal(|ui|{
-                    let (rect,_)=ui.allocate_exact_size(egui::Vec2::splat(24.0),egui::Sense::hover());
-                    if let Some(icon)=self.icons.get(ui.ctx(),Path::new(path)).and_then(|p|p.image){
-                        ui.painter().image(icon.id(),rect,egui::Rect::from_min_max(egui::Pos2::ZERO,egui::pos2(1.,1.)),Color32::WHITE);
-                    }
-                    ui.add_sized([ui.available_width()-68.0,24.0],egui::Label::new(name).truncate()).on_hover_text(path);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
-                        if ui.button(crate::tr!("移除","Remove")).clicked(){remove=Some(i);}
-                    });
-                });
-            }
-            if let Some(i)=remove{
-                let (path,_)=settings.music_apps.remove(i);
-                self.icons.remove(Path::new(&path));
-            }
-        });
-    }
-
     pub(crate) fn draw(&mut self, c:&Card,settings:&Settings,cmds:&mut Vec<Cmd>)->bool {
         #[cfg(windows)]
         if c.live && !cfg!(test) { self.update(c.ui.ctx()); }
@@ -276,15 +244,11 @@ impl Launcher {
         self.page=self.page.min(pages-1);
         let center=crate::app::PW/2.0;
         let title=if total==0{crate::tr!("暂无音乐","No music playing")}else{crate::tr!("打开音乐应用","Open a music app")};
-        let island=crate::MUSIC_ISLAND;
-        let accent=if island {Color32::from_rgb(92,207,196)}else{Color32::from_rgb(255,125,160)};
-        let header_y=if island{25.}else{47.};
-        if island {
+
+        let accent=Color32::from_rgb(92,207,196);
+        let header_y=25.;
+        {
             c.centered_text(22.,header_y,title,16.,W::Semibold,theme::WHITE,H::Left);
-        }else{
-            let left=center-(c.text_w(title,14.0,W::Bold)+22.0)/2.0;
-            paint::note(c,left+7.0,47.0,15.0,accent);
-            c.text(left+22.0,52.0,title,14.0,W::Bold,theme::WHITE,H::Left);
         }
         if pages>1 {
             for (id,x,dir,enabled) in [("music-prev-page",308.,-1.,self.page>0),("music-next-page",367.,1.,self.page+1<pages)] {
@@ -299,13 +263,12 @@ impl Launcher {
         }
         let start=self.page*PAGE_SIZE;
         let count=(total-start).min(PAGE_SIZE);
-        let step=if island {(383./(count+1) as f32).min(if count==0 {383.}else{122.})}
-            else{(344.0/(count+1) as f32).min(if count==0{112.0}else{80.0})};
-        let (top,height)=if island{(46.,78.)}else{(62.,65.)};
+        let step=(383./(count+1) as f32).min(if count==0 {383.}else{122.});
+        let (top,height)=(46.,78.);
         let mut add=false;
         for i in 0..=count {
             let x=center+(i as f32-count as f32/2.0)*step;
-            let w=step-if island && count<5{7.}else{2.};
+            let w=step-if count<5{7.}else{2.};
             let index=start+i;
             let r=if i==count{c.hit(x-w/2.,top,w,height,"music-add")}
                 else if let Some(player)=self.players.get(index){c.hit(x-w/2.,top,w,height,("music-app",player.index))}
@@ -314,25 +277,23 @@ impl Launcher {
             let (hover,press)=c.hover_t(&r);
             let card=c.scaled(x,top+height*0.5,1.0-0.055*press);
             let focus=if r.has_focus(){1.0}else{hover};
-            let y=if island{77.0-1.5*hover}else{85.0-1.5*hover};
-            let caption=if island{110.}else{118.};
-            let font=if island && count<5 {12.}else{10.5};
+            let y=77.0-1.5*hover;
+            let caption=110.;
+            let font=if count<5 {12.}else{10.5};
             let dark=Color32::from_rgb(17,18,20);
-            let lit=island && focus>0.5;
-            if island {
+            let lit=focus>0.5;
+            {
                 card.fill(x-w/2.,top,w,height,14.,paint::mix(Color32::from_white_alpha(20),Color32::from_gray(245),focus));
-            }else if focus>0. {
-                card.faded(focus).fill(x-w/2.0,62.0,w,65.0,10.0,theme::BTN);
             }
             if i==count{
                 let label=if total==0{crate::tr!("添加播放器","Add player")}else{crate::tr!("添加","Add")};
                 let ink=if lit{dark}else{accent};
-                if island && total==0 {
+                if total==0 {
                     let left=x-(c.text_w(label,14.,W::Regular)+27.)*0.5;
                     paint::plus(&card,left+8.,top+height*0.5,16.,Color32::TRANSPARENT,ink);
                     card.centered_text(left+27.,top+height*0.5,label,14.,W::Regular,if lit{dark}else{theme::WHITE},H::Left);
                 }else{
-                    paint::plus(&card,x,y,if island{18.}else{14.},if island{Color32::TRANSPARENT}else{paint::mix(theme::BTN,theme::BTN_HOVER,hover)},ink);
+                    paint::plus(&card,x,y,18.,Color32::TRANSPARENT,ink);
                     card.text(x,caption,label,font,W::Regular,ink,H::Center);
                 }
                 r.widget_info(||egui::WidgetInfo::labeled(egui::WidgetType::Button,true,label));
@@ -346,7 +307,7 @@ impl Launcher {
                 let path=Path::new(path);
                 (name.as_str(),path,self.icons.get(c.ui.ctx(),path).and_then(|p|p.image))
             };
-            let size=if island && count<5{38.}else if count==PAGE_SIZE{28.0}else{32.0};
+            let size=if count<5{38.}else if count==PAGE_SIZE{28.0}else{32.0};
             if let Some(icon)=icon{
                 card.painter.image(icon.id(),card.rect(x-size/2.,y-size/2.,size,size),egui::Rect::from_min_max(egui::Pos2::ZERO,egui::pos2(1.0,1.0)),Color32::WHITE);
             }else{
@@ -356,7 +317,7 @@ impl Launcher {
             let label=if c.text_w(name,font,W::Regular)<=w-2.0{name}
                 else if name=="Apple Music"{"Apple"}else{name.strip_suffix("音乐").unwrap_or(name)};
             card.text(x,caption,&c.fit(label,font,W::Regular,w-2.),font,W::Regular,
-                if lit{dark}else if island{Color32::from_white_alpha(223)}else{paint::mix(theme::GRAY,theme::WHITE,hover)},H::Center);
+                if lit{dark}else {Color32::from_white_alpha(223)},H::Center);
             r.widget_info(||egui::WidgetInfo::labeled(egui::WidgetType::Button,true,name));
             if r.clicked(){
                 let target=self.players.get(index).map_or(target,|p|p.launch_target(&settings.music_apps,Path::is_file));
@@ -380,12 +341,6 @@ impl Launcher {
         Self { players, ..Default::default() }
     }
 
-    #[cfg(windows)]
-    pub(crate) fn installed(ctx: &egui::Context) -> Self {
-        let players = discover(ctx);
-        assert!(!players.is_empty());
-        Self { players, ..Default::default() }
-    }
 }
 
 #[cfg(windows)]
@@ -445,7 +400,6 @@ fn music_launcher_resolves_a_shortcut_to_the_exe_and_rejects_images_and_argument
 mod tests {
     use super::*;
 
-    #[cfg(feature="music-island")]
     #[test]
     fn music_island_corrects_detected_path_without_changing_other_players(){
         let original=r"C:\Program Files\Cloud Music\cloudmusic.exe";

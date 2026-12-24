@@ -13,8 +13,7 @@ fn compatible(mut options:eframe::NativeOptions,backends:eframe::wgpu::Backends)
             eframe::egui_wgpu::SurfaceErrorAction::RecreateSurface,
         other=>handle_error(other),
     });
-    #[cfg(all(windows, feature = "sdk-material"))]
-    if backends!=eframe::wgpu::Backends::DX12 {options.wgpu_options.direct_composition=false;}
+
     if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup)=&mut options.wgpu_options.wgpu_setup {
         setup.instance_descriptor.backends=backends;
         setup.power_preference=power_preference(std::env::var("DAOZAI_GPU").ok().as_deref());
@@ -114,11 +113,10 @@ fn small_memory_blocks(descriptor:eframe::wgpu::DeviceDescriptor<'static>)->efra
 /// 兼容渲染优先使用 Direct3D 12，普通启动失败后交给外层尝试 OpenGL。
 fn launch_compatible(options:eframe::NativeOptions,launch:&mut impl FnMut(eframe::NativeOptions)->eframe::Result<()>)->eframe::Result<()> {
     // 玻璃透镜只能用 Direct3D 12。用户选了它就按它启动，以前留下的 Vulkan 偏好只用于其他皮肤。
-    #[cfg(all(windows, feature = "sdk-js", feature = "sdk-material"))]
-    let lens=options.wgpu_options.direct_composition && builtin_lens_selected(&daozai::model::Settings::load());
-    #[cfg(not(all(windows, feature = "sdk-js", feature = "sdk-material")))]
-    let lens=false;
-    launch_compatible_with(daozai::renderer::compat_prefers_vulkan() && !lens,options,launch)
+
+
+
+    launch_compatible_with(daozai::renderer::compat_prefers_vulkan(),options,launch)
 }
 
 /// `prefer_vulkan`：Direct3D 12 在这台电脑上内存失控过（见 `renderer::request_backend_fallback`），先用 Vulkan。
@@ -130,15 +128,7 @@ fn launch_compatible_with(prefer_vulkan:bool,options:eframe::NativeOptions,launc
         }
     }
     let first=launch(compatible(options.clone(),eframe::wgpu::Backends::DX12));
-    #[cfg(all(windows, feature = "sdk-material"))]
-    let first=match first {
-        Err(eframe::Error::Wgpu(eframe::egui_wgpu::WgpuError::DirectComposition(_))) if options.wgpu_options.direct_composition=>{
-            let mut fallback=options.clone();
-            fallback.wgpu_options.direct_composition=false;
-            launch(compatible(fallback,eframe::wgpu::Backends::DX12))
-        }
-        result=>result,
-    };
+
     // Direct3D 12 失败后不再自动尝试 Vulkan：装了多个虚拟显示适配器的机器上，
     // vulkan-1.dll 会在枚举时进程级崩溃（0xc0000005），Rust 的错误捕获接不住。
     // 把错误交回 run_with 的 OpenGL 兜底；Vulkan 仅在 prefer_vulkan 时显式启用。
@@ -152,13 +142,7 @@ pub fn run(options:eframe::NativeOptions,launch:impl FnMut(eframe::NativeOptions
     run_with_renderer(&renderer,options,launch)
 }
 
-#[cfg(all(windows, feature = "sdk-js", feature = "sdk-material"))]
-pub(crate) fn builtin_lens_selected(settings: &daozai::model::Settings) -> bool {
-    settings.skin.is_lens()
-        && !daozai::sdk_spike::LocalPlugins::startup_has_selected_skin(
-            &daozai::model::config_dir().join("local-plugins"),
-        )
-}
+
 
 /// 排障时 `wgpu` 走正常的兼容后端顺序，`vulkan` 只尝试 Vulkan。
 fn run_with_renderer(renderer:&str,options:eframe::NativeOptions,mut launch:impl FnMut(eframe::NativeOptions)->eframe::Result<()>)->eframe::Result<()> {
@@ -176,33 +160,17 @@ fn run_with_renderer(renderer:&str,options:eframe::NativeOptions,mut launch:impl
         });
     }
     let forced=renderer.eq_ignore_ascii_case("wgpu");
-    #[cfg(all(windows, feature = "sdk-js", feature = "sdk-material"))]
-    let (compat_enabled, lens) = {
-        let settings = daozai::model::Settings::load();
-        (settings.render_compat, !daozai::material::falling_back() && builtin_lens_selected(&settings))
-    };
-    #[cfg(not(all(windows, feature = "sdk-js", feature = "sdk-material")))]
-    let (compat_enabled, lens) = (!forced && daozai::renderer::compat_requested(), false);
-    let compat_first=forced || compat_enabled || lens;
-    #[cfg(all(windows, feature = "sdk-material"))]
-    let options={
-        let mut options=options;
-        let debug=daozai::material::debug_requested();
-        #[cfg(feature="sdk-js")]
-        let installed=compat_enabled && !daozai::material::falling_back() && !debug
-            && daozai::sdk_spike::LocalPlugins::startup_material(&daozai::model::config_dir().join("local-plugins"));
-        #[cfg(not(feature="sdk-js"))]
-        let installed=false;
-        daozai::material::configure_startup(&mut options,compat_first,debug || lens || installed);
-        options
-    };
+
+
+    let compat_enabled = !forced && daozai::renderer::compat_requested();
+    let compat_first=forced || compat_enabled;
+
     run_with(compat_first,options,launch)
 }
 
 fn opengl(mut options:eframe::NativeOptions)->eframe::NativeOptions {
     options.renderer=eframe::Renderer::Glow;
-    #[cfg(all(windows, feature = "sdk-material"))]
-    {options.wgpu_options.direct_composition=false;}
+
     options
 }
 
@@ -305,38 +273,9 @@ mod tests {
         assert!(error.contains("Vulkan") && error.contains("测试"),"{error}");
     }
 
-    #[cfg(all(windows, feature = "sdk-material"))]
-    #[test]
-    fn compatible_fallbacks_drop_the_transparent_swapchain() {
-        let mut options=eframe::NativeOptions::default();
-        daozai::material::configure_startup(&mut options,true,true);
-        let mut attempts=Vec::new();
-        run_with(true,options,|options|{
-            attempts.push((options.renderer,options.wgpu_options.direct_composition));
-            if options.renderer==eframe::Renderer::Wgpu {Err(no_adapter())} else {Ok(())}
-        }).unwrap();
-        assert_eq!(attempts,[
-            (eframe::Renderer::Wgpu,true),
-            (eframe::Renderer::Glow,false),
-        ]);
-    }
 
-    #[cfg(all(windows, feature = "sdk-material"))]
-    #[test]
-    fn direct_composition_failure_retries_ordinary_dx12() {
-        let mut options=eframe::NativeOptions::default();
-        daozai::material::configure_startup(&mut options,true,true);
-        let mut attempts=Vec::new();
-        launch_compatible(options,&mut |options|{
-            let eframe::egui_wgpu::WgpuSetup::CreateNew(setup)=options.wgpu_options.wgpu_setup else{panic!("应创建兼容图形设备")};
-            let direct_composition=options.wgpu_options.direct_composition;
-            attempts.push((setup.instance_descriptor.backends,direct_composition));
-            if direct_composition {
-                Err(eframe::Error::Wgpu(eframe::egui_wgpu::WgpuError::DirectComposition("测试".into())))
-            } else {Ok(())}
-        }).unwrap();
-        assert_eq!(attempts,[(eframe::wgpu::Backends::DX12,true),(eframe::wgpu::Backends::DX12,false)]);
-    }
+
+
 
     #[test]
     fn compatible_rendering_uses_small_gpu_memory_blocks(){

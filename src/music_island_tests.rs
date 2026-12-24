@@ -258,13 +258,14 @@ fn island_constrained_taskbar_and_settings_migration() {
     h.hover(h.app.last_island.center(),0.5);
     preview(&mut h,"narrow.png");
     assert!(h.app.last_island.width()<=106.5);
-    assert!(!h.app.settings.pet && !h.app.settings.auto_update && !h.app.settings.read_notifications);
-    assert_eq!(h.app.settings.visible_pages.iter().filter(|&&b|b).count(),1);
-    assert!(h.app.settings.visible_pages[0]);
+let old=crate::model::config_dir().join("settings.txt");
+std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+std::fs::write(&old,"unknown_legacy_preference=untouched\n").unwrap();
     h.app.settings.player.bar_width=268;
     h.app.settings.player.enabled=false;
     h.app.settings.lyric_delay_ms=-150;
     h.app.settings.save();
+assert!(std::fs::read_to_string(&old).unwrap().contains("unknown_legacy_preference=untouched"));
     let fresh=crate::model::Settings::load();
     assert!(!fresh.player.enabled && fresh.player.bar_width==268 && fresh.lyric_delay_ms==-150);
     h.app.settings.player.enabled=false;

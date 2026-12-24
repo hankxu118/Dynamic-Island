@@ -1,6 +1,5 @@
 //! 歌词：按播放器与歌曲信息匹配 QQ 音乐、网易云及 LRCLIB，同步歌词成功后缓存。
 
-#[cfg(feature="music-island")]
 #[path="lyrics_apple.rs"]
 pub(crate) mod fast;
 
@@ -114,7 +113,7 @@ impl FetchError {
 }
 
 impl Lyrics {
-    #[cfg(any(feature="sdk-js",feature="music-island"))]
+
     pub(crate) fn line_end(&self,index:usize,fallback:f32)->f32 {
         let start=self.lines[index].t;
         self.lines.iter().skip(index+1).find(|line|line.t>start).map_or(fallback,|line|line.t)
@@ -358,7 +357,6 @@ pub fn fetch_for_display_with(source:&str,track:&str,artist:&str,duration:f64,so
         }
         fetch_for_source(source,track,artist,duration,song_id).map(|lyrics|(lyrics,false))
     })();
-    #[cfg(feature="music-island")]
     if fast::superseded(){return result;}
     let summary=outcome(&result.as_ref().map(|(lyrics,_)|lyrics.clone()).map_err(Clone::clone));
     let id=song_id.map(|id|format!(" ID={id}")).unwrap_or_default();
@@ -372,7 +370,6 @@ pub fn fetch_for_display_with(source:&str,track:&str,artist:&str,duration:f64,so
 
 /// 原生缓存优先；未缓存的新歌仍可使用已有在线来源。
 pub fn fetch_for_source(source:&str,track:&str,artist:&str,duration:f64,song_id:Option<u64>)->Result<Lyrics,FetchError> {
-    #[cfg(feature="music-island")]
     if crate::smtc::apple_music::is_source(source){
         return cached_query(track,artist,duration,fast::NO_LYRICS_TTL,||fast::lookup(track,artist,duration)).0;
     }
@@ -510,7 +507,6 @@ fn cached_query(track:&str,artist:&str,duration_secs:f64,ttl:std::time::Duration
     if let Some(lyrics)=read_cache(&path).filter(|lyrics|!romanized(track,lyrics)){trace(||"本地缓存:命中".into());return (Ok(lyrics),false);}
     if let Some(remembered)=read_negative_for(&path,ttl){trace(||"近期已确认无同步歌词".into());return (remembered,false);}
     let (result,failed)=query();
-    #[cfg(feature="music-island")]
     if fast::superseded(){return (result,true);}
     match &result {
         // 罗马音版本照常显示，但不缓存，下次仍尝试找原文。
@@ -840,10 +836,8 @@ fn request_json(url:&str,referer:&str)->Result<serde_json::Value,FetchError> {
 
 fn request_json_with_retry(url:&str,referer:&str,retry:bool)->Result<serde_json::Value,FetchError> {
     let send=||->Result<_,FetchError>{
-        #[cfg(feature="music-island")]
         let remaining=fast::remaining()?;
-        #[cfg(not(feature="music-island"))]
-        let remaining:Option<std::time::Duration>=None;
+
         static HTTP:std::sync::OnceLock<ureq::Agent>=std::sync::OnceLock::new();
         let request=if remaining.is_some(){HTTP.get_or_init(ureq::agent).get(url)}else{ureq::get(url)};
         Ok(request.set("User-Agent",concat!("Daozai/",env!("CARGO_PKG_VERSION")," (Windows)"))

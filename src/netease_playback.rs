@@ -303,15 +303,14 @@ pub(super) fn fetch_cover(url:&str)->Option<Arc<eframe::egui::ColorImage>>{
 // network request that actually retrieves the artwork.
 fn download_url(value:&str)->Option<String>{
     let mut url=url::Url::parse(&cover_url(value)?).ok()?;
-    if crate::MUSIC_ISLAND {url.set_query(Some("param=768y768"));}
+    url.set_query(Some("param=768y768"));
     Some(url.into())
 }
 
 #[test]
 fn artwork_download_preserves_host_and_build_limits(){
     let url=download_url("http://p2.music.126.net/a.jpg?param=64y64").unwrap();
-    assert_eq!(url,if crate::MUSIC_ISLAND {"https://p2.music.126.net/a.jpg?param=768y768"}
-        else{"https://p2.music.126.net/a.jpg?param=256y256"});
+    assert_eq!(url,"https://p2.music.126.net/a.jpg?param=768y768");
     assert!(download_url("https://music.126.net.invalid/a.jpg").is_none());
 }
 
@@ -398,7 +397,7 @@ impl Reader {
             return;
         };
         use super::artwork_quality::{edge,same_cover};
-        if !crate::MUSIC_ISLAND || media.song_id.is_none() || edge(thumb)>=384 {return;}
+        if media.song_id.is_none() || edge(thumb)>=384 {return;}
         let Some(candidate)=self.cover.get(&self.playback.artwork_url) else {return;};
         if edge(&candidate)<384 || edge(&candidate)*2<edge(thumb)*3 {return;}
         if self.cover.verified.as_ref().is_none_or(|(last,_)|!Arc::ptr_eq(last,thumb)){
@@ -850,7 +849,7 @@ mod tests{
 }
 
 
-#[cfg(all(test,feature="music-island"))]
+#[cfg(test)]
 #[test]
 fn artwork_native_upgrade_needs_the_matching_id_and_picture(){
     use super::artwork_quality::fixture;

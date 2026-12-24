@@ -22,7 +22,7 @@ pub(crate) struct CoverSearch {
 
 impl CoverSearch {
     pub(crate) fn fill(&mut self,media:&NowPlaying,now:Instant)->Found {
-        if media.artwork.is_some() && (!crate::MUSIC_ISLAND || !super::artwork_player(&media.source)) {return None;}
+        if media.artwork.is_some() && (!super::artwork_player(&media.source)) {return None;}
         let album=media.artwork.as_ref().map(|_|media.album.clone());
         self.fill_with(media,now,move |title,artist,duration|search(title,artist,duration,album.as_deref()))
     }
@@ -31,7 +31,7 @@ impl CoverSearch {
         if !media.is_music() {return None;}
         let upgrade=media.artwork.is_some();
         if let Some(art)=&media.artwork {
-            if !crate::MUSIC_ISLAND || !super::artwork_player(&media.source)
+            if !super::artwork_player(&media.source)
                 || !(10.0..=1800.0).contains(&media.duration)
                 || media.album.len()>512 || [&media.title,&media.artist].iter().any(|s|s.len()>512 || !s.chars().any(char::is_alphanumeric))
                 || artwork_quality::edge(art)>=384 {return None;}
@@ -150,7 +150,6 @@ mod tests {
         assert!(!matches("Sample","Singer",220.0,"Album"));
     }
 
-    #[cfg(feature="music-island")]
     #[test]
     fn artwork_upgrade_rechecks_the_current_thumbnail_and_discards_late_results(){
         use artwork_quality::fixture;
@@ -229,7 +228,7 @@ mod tests {
     }
 }
 
-#[cfg(all(test,feature="music-island"))]
+#[cfg(test)]
 #[test]
 fn artwork_four_players_tiny_cover_verified_and_late_results_isolated(){
     use super::{MediaKind,artwork_quality::fixture};

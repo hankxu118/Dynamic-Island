@@ -5,7 +5,7 @@
 pub(crate) mod apple_music;
 #[path="artwork_quality.rs"]
 mod artwork_quality;
-#[cfg(all(windows,feature="music-island"))]
+#[cfg(windows)]
 #[path="local_artwork.rs"]
 mod local_artwork;
 #[cfg(windows)]
@@ -129,7 +129,7 @@ impl ArtworkWorker {
             let _apartment=init_winrt();
             while let Ok((key,load))=rx.recv(){
                 if tx.send((key,load())).is_err(){break;}
-                if crate::MUSIC_ISLAND { receiver.unpark(); }
+                receiver.unpark();
             }
         })?;
         Some(Self{requests,results})
@@ -150,7 +150,7 @@ impl SystemSample {
         let (Some(raw),Some(old),Some(now),Some(at))=(self.raw_position,previous.raw_position,m.sampled_at,p.sampled_at) else{return;};
         // Apple Music can deliver new metadata before the corresponding timeline event.
         // Never extrapolate the old song's position through that gap.
-        if crate::MUSIC_ISLAND && apple_music::is_source(&m.source) && m.source==p.source
+        if apple_music::is_source(&m.source) && m.source==p.source
             && m.event_time_ms.is_some() && m.event_time_ms==p.event_time_ms && raw==old
             && (m.title!=p.title || distinct_metadata(&m.artist,&p.artist) || distinct_metadata(&m.album,&p.album)) {
             m.position=0.0;
@@ -186,7 +186,7 @@ impl TrackArtwork {
         self.changed_at.is_some_and(|at|now.saturating_duration_since(at)<Duration::from_secs(3))
     }
     fn waiting_for_detail(&self,now:std::time::Instant,image:Option<&eframe::egui::ColorImage>)->bool {
-        crate::MUSIC_ISLAND && self.changed_at.is_some_and(|at|now.saturating_duration_since(at)<Duration::from_secs(15))
+        self.changed_at.is_some_and(|at|now.saturating_duration_since(at)<Duration::from_secs(15))
             && image.is_some_and(|art|artwork_quality::edge(art)<384)
     }
     fn reject(&self,image:&eframe::egui::ColorImage,now:std::time::Instant)->bool {
@@ -283,7 +283,7 @@ impl ArtworkCache {
                     if self.track_art.reject(&image,std::time::Instant::now()) {return self.image.clone();}
                     // A real cover may replace a larger placeholder. Only block a
                     // lower-resolution copy of the same picture for this track.
-                    let downgrade=crate::MUSIC_ISLAND && self.image.as_deref().is_some_and(|old|
+                    let downgrade=self.image.as_deref().is_some_and(|old|
                         artwork_quality::edge(old)>artwork_quality::edge(&image)
                         && artwork_quality::same_cover(old,&image));
                     if !downgrade && self.image.as_deref()!=Some(&image){self.image=Some(Arc::new(image));}
@@ -304,10 +304,10 @@ fn decode_artwork(bytes:&[u8])->Option<eframe::egui::ColorImage> {
     })();
     let Some(decoded)=decoded else{crate::resources::REJECTED_DATA.fetch_add(1,std::sync::atomic::Ordering::Relaxed);return None;};
     // Retain native detail for scaled album art without magnifying small sources.
-    let image=if crate::MUSIC_ISLAND {
+    let image={
         if decoded.width().max(decoded.height())<=768 {decoded.into_rgba8()}
         else {decoded.resize(768,768,image::imageops::FilterType::Lanczos3).into_rgba8()}
-    }else{decoded.thumbnail(256,256).to_rgba8()};
+    };
     Some(eframe::egui::ColorImage::from_rgba_unmultiplied([image.width() as usize,image.height() as usize],image.as_raw()))
 }
 
@@ -602,8 +602,8 @@ fn query_system(artwork:&mut ArtworkCache) -> Result<Option<SystemSample>,()> {
     // 当前播放器正在重载时，不把暂停中的另一客户端当成用户切换了播放源。
     if session_rank(media,browser_audio)>0 && unreadable_previous{return Err(());}
     let key=format!("{:?}",(&media.source,&media.title,&media.artist,&media.album));
-    let apple=crate::MUSIC_ISLAND && apple_music::is_source(&media.source);
-    let guarded=crate::MUSIC_ISLAND && artwork_player(&media.source);
+    let apple=apple_music::is_source(&media.source);
+    let guarded=artwork_player(&media.source);
     if key!=artwork.key {
         if guarded && artwork.system.as_ref().is_none_or(|(prev,_)|prev.media.source.eq_ignore_ascii_case(&media.source)) {
             artwork.track_art.change(&media.album,artwork.image.as_ref(),std::time::Instant::now());
@@ -1248,7 +1248,7 @@ pub fn spawn_poller(state: Shared,ctx:eframe::egui::Context)->Poller {
         let mut kuwo=kuwo::Reader::default();
         #[cfg(windows)]
         let mut cover_search=cover_search::CoverSearch::default();
-        #[cfg(all(windows,feature="music-island"))]
+        #[cfg(windows)]
         let mut local_art=local_artwork::LocalArtwork::default();
         #[cfg(windows)]
         let mut gaps=music_gaps::Tracker::default();
@@ -1283,7 +1283,7 @@ pub fn spawn_poller(state: Shared,ctx:eframe::egui::Context)->Poller {
             #[cfg(windows)]
             netease.fill_artwork(&mut np);
             // Prefer an identical image already available on this computer.
-            #[cfg(all(windows,feature="music-island"))]
+            #[cfg(windows)]
             if let Some(cover)=local_art.fill(&np,std::time::Instant::now()){np.artwork=Some(cover);}
             // Keep the player's image while waiting for a verified higher resolution copy.
             #[cfg(windows)]
@@ -1911,7 +1911,6 @@ mod tests {
         assert_eq!(actual.pixels[0],eframe::egui::Color32::BLUE);
     }
 
-    #[cfg(feature="music-island")]
     #[test]
     fn artwork_quality_retains_detail_without_locking_a_placeholder(){
         let mut cache=ArtworkCache::default();
@@ -1937,7 +1936,6 @@ mod tests {
         assert_eq!(cache.get("track".into(),||png(true)).unwrap().size,[96,96]);
     }
 
-    #[cfg(feature="music-island")]
     #[test]
     fn music_island_preserves_small_artwork_and_caps_full_cover_memory() {
         for (w,h,expected) in [(64,48,[64,48]),(420,420,[420,420]),(720,720,[720,720]),(512,1024,[384,768])] {
@@ -1957,7 +1955,7 @@ mod tests {
             let mut bytes=std::io::Cursor::new(Vec::new());
             original.write_to(&mut bytes,format).unwrap();
             let decoded=decode_artwork(bytes.get_ref()).unwrap();
-            assert_eq!(decoded.size,if crate::MUSIC_ISLAND {[600,300]}else{[256,128]});
+            assert_eq!(decoded.size,[600,300]);
             assert!(decoded.pixels.iter().all(|p|p.a()==255));
         }
         assert!(decode_artwork(b"invalid image").is_none());
@@ -2247,7 +2245,6 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    #[cfg(feature="music-island")]
     #[ignore="在隔离测试目录读取当前 Apple Music 会话，按正常流程查词，不控制播放器"]
     fn live_apple_lyrics_latency() {
         assert!(std::env::var_os("DAOZAI_DATA_DIR").is_some());
@@ -2266,7 +2263,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature="music-island")]
     #[test]
     #[ignore="只读网易云当前会话，仅检查封面尺寸，不控制播放或保存图像"]
     fn live_artwork_native_netease_quality() {
@@ -2374,7 +2370,7 @@ fn live_media_sources(){
     }
 }
 
-#[cfg(all(test,feature="music-island"))]
+#[cfg(test)]
 mod music_island_sync {
     use super::*;
     use eframe::egui::{Color32,ColorImage};

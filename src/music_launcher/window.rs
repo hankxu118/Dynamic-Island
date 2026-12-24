@@ -58,7 +58,7 @@ unsafe fn apple_main(window:HWND)->bool {
 fn find(source:&str)->Option<HWND>{
     if !super::can_open(source){return None;}
     let exe=crate::music_volume::executable(source);
-    let apple=crate::MUSIC_ISLAND && crate::smtc::apple_music::is_source(source);
+    let apple=crate::smtc::apple_music::is_source(source);
     let pids=if apple {Some(player_process::pids_named("AppleMusic.exe"))}else{exe.as_deref().map(player_process::pids_named)};
     if pids.as_ref().is_some_and(Vec::is_empty){return None;}
     let known=super::player_index(exe.as_deref().unwrap_or(source)).is_some();
@@ -105,7 +105,6 @@ fn restore(source:&str)->bool {
     }
 }
 
-#[cfg(feature="music-island")]
 fn activate_apple() -> bool {
     use windows::{core::{HSTRING,PCWSTR},Win32::{
         System::Com::{CoInitializeEx,CoUninitialize,CoCreateInstance,CoAllowSetForegroundWindow,CLSCTX_LOCAL_SERVER,COINIT_APARTMENTTHREADED},
@@ -138,7 +137,6 @@ fn activate_apple() -> bool {
     }
 }
 
-#[cfg(feature="music-island")]
 fn open_with(source:&str,restore:impl FnOnce(&str)->bool,activate:impl FnOnce()->bool)->bool {
     if !super::can_open(source){return false;}
     let apple=crate::smtc::apple_music::is_source(source);
@@ -147,10 +145,8 @@ fn open_with(source:&str,restore:impl FnOnce(&str)->bool,activate:impl FnOnce()-
 }
 
 pub(super) fn open(source:&str)->bool {
-    #[cfg(feature="music-island")]
     {open_with(source,restore,activate_apple)}
-    #[cfg(not(feature="music-island"))]
-    {restore(source)}
+
 }
 
 #[cfg(test)]
@@ -158,7 +154,6 @@ mod tests {
     use super::*;
     use windows::core::w;
 
-    #[cfg(feature="music-island")]
     #[test]
     fn music_island_only_apple_can_use_the_registered_fallback() {
         let app=crate::smtc::apple_music::APP_ID;
@@ -172,7 +167,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature="music-island")]
     #[test]
     #[ignore="只读核实 Apple Music 窗口和注册入口，不激活、不切换窗口"]
     fn live_apple_player_registration() {

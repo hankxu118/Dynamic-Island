@@ -42,10 +42,10 @@ pub fn report(title: &str, details: &str) {
         if std::thread::panicking() && std::thread::current().name() == Some("main") {
             // 渲染异常时主线程可能无法再处理窗口消息。日志已落盘，弹窗不可见也要允许进程结束。
             wait_for_dialog(std::time::Duration::from_secs(30), move || unsafe {
-                MessageBoxW(None, PCWSTR(wide.as_ptr()), if daozai::MUSIC_ISLAND {w!("Dynamic Island")}else{w!("岛仔")}, MB_OK | MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST);
+                MessageBoxW(None, PCWSTR(wide.as_ptr()), w!("Dynamic Island"), MB_OK | MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST);
             });
         } else {
-            unsafe { MessageBoxW(None, PCWSTR(wide.as_ptr()), if daozai::MUSIC_ISLAND {w!("Dynamic Island")}else{w!("岛仔")}, MB_OK | MB_ICONERROR); }
+            unsafe { MessageBoxW(None, PCWSTR(wide.as_ptr()), w!("Dynamic Island"), MB_OK | MB_ICONERROR); }
         }
     }
     #[cfg(not(windows))]

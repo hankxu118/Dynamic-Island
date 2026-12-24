@@ -261,7 +261,7 @@ pub fn display_wrapped(text: &str, max_width: f32, width: impl Fn(&str) -> f32) 
 }
 
 /// Display text plus the original UTF-8 byte position and reading direction of each displayed scalar.
-#[cfg(any(feature="sdk-js",feature="music-island"))]
+
 pub(crate) fn display_wrapped_mapped(text: &str, max_width: f32, width: impl Fn(&str) -> f32) -> Vec<(char, usize, bool)> {
     if !has_rtl(text) { return text.char_indices().map(|(i,c)|(c,i,false)).collect(); }
     let mut result=Vec::new();

@@ -7,13 +7,8 @@ Unicode true
 !include "FileFunc.nsh"
 
 !ifndef APP_ID
-  !ifdef MUSIC_ISLAND
     !define APP_ID "DynamicIsland"
-  !else
-    !define APP_ID "Daozai"
-  !endif
 !endif
-!ifdef MUSIC_ISLAND
   !define APP_NAME "Dynamic Island"
   !define PROGRAM "DynamicIsland.exe"
   !define RUN_NAME "Dynamic Island"
@@ -25,21 +20,6 @@ Unicode true
   !define DESCRIPTION "在屏幕边缘或任务栏看歌词。右键打开设置。"
   !define FEATURES "同步歌词 · 播放控制 · 空闲时钟"
   !define REMAINING "音乐、外观和位置设置会保留。"
-!else
-  !ifndef APP_NAME
-    !define APP_NAME "岛仔"
-  !endif
-  !define PROGRAM "daozai.exe"
-  !define RUN_NAME "${APP_ID}"
-  !define ICON_FILE "daozai.ico"
-  !define DISPLAY_NAME "${APP_NAME} Daozai"
-  !define PUBLISHER "岛仔"
-  !define EXIT_HINT "请先从系统托盘退出${APP_NAME}，然后点击重试。"
-  !define INTRO "Windows 顶部的桌面伙伴"
-  !define DESCRIPTION "让重要的信息，轻轻出现在屏幕顶部。"
-  !define FEATURES "音乐歌词 · 邮件验证码 · 日程提醒"
-  !define REMAINING "设置、待办和连接记录会保留，重新安装后仍可使用。"
-!endif
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_ID}"
 Name "${APP_NAME}"
 OutFile "${OUTPUT_FILE}"
@@ -51,9 +31,7 @@ SetCompressor /SOLID lzma
 VIProductVersion "${APP_VERSION}.0"
 VIAddVersionKey /LANG=2052 "ProductName" "${APP_NAME}"
 VIAddVersionKey /LANG=2052 "FileDescription" "${APP_NAME}安装程序"
-!ifdef MUSIC_ISLAND
   VIAddVersionKey /LANG=2052 "ProductVersion" "${APP_VERSION}"
-!endif
 VIAddVersionKey /LANG=2052 "FileVersion" "${APP_VERSION}"
 VIAddVersionKey /LANG=2052 "LegalCopyright" "岛仔贡献者"
 !define MUI_ICON "${PROJECT_DIR}\assets\${ICON_FILE}"
@@ -92,11 +70,7 @@ Function .onInit
   ${EndIf}
   SetShellVarContext current
   SetRegView 64
-  !ifdef MUSIC_ISLAND
     StrCpy $DesktopChoice 0
-  !else
-    StrCpy $DesktopChoice 1
-  !endif
   StrCpy $AutoStartChoice 0
   ReadRegStr $0 HKCU "${UNINSTALL_KEY}" "InstallLocation"
   ${If} $0 != ""
@@ -186,9 +160,9 @@ Function CheckFolderPath
   StrCpy $0 0
 FunctionEnd
 
-; 选中的文件夹里已有别的东西（又不是岛仔自己的）时，在其中新建 Daozai 子文件夹，
+; 选中的文件夹里已有别的东西（又不是应用自己的）时，在其中新建 应用子文件夹，
 ; 避免把整个共享文件夹登记成岛仔的安装位置（软件管家会把整个文件夹的大小算到岛仔头上）。
-; 文件夹本身叫 Daozai、里面已有岛仔（原地升级）、不存在或为空（用户特意准备的）时原样使用。
+; 文件夹本身与应用同名、里面已有程序（原地升级）、不存在或为空（用户特意准备的）时原样使用。
 Function EnsureOwnFolder
   Call CheckFolderPath
   ${If} $0 == 0
@@ -270,12 +244,8 @@ FunctionEnd
 !macro ClosedCheck Prefix
 Function ${Prefix}CheckClosed
   retry:
-  !ifdef MUSIC_ISLAND
     ; The 2.x builds share music preferences. Do not install over a running classic instance.
     System::Call 'kernel32::OpenMutexW(i 0x100000, i 0, w "Local\Daozai.SingleInstance") p .r0'
-  !else
-    System::Call 'kernel32::OpenMutexW(i 0x100000, i 0, w "Local\${APP_ID}.SingleInstance") p .r0'
-  !endif
   ${If} $0 != 0
     System::Call 'kernel32::CloseHandle(p r0)'
     MessageBox MB_RETRYCANCEL|MB_ICONINFORMATION "${EXIT_HINT}" /SD IDCANCEL IDRETRY retry
@@ -313,19 +283,10 @@ Section "安装"
   SetOverwrite on
   File "${PROJECT_DIR}\LICENSE"
   File "${PROJECT_DIR}\THIRD_PARTY_NOTICES.txt"
-  !ifndef MUSIC_ISLAND
-  ; 清理旧测试版安装目录中的独立诊断文件。
-  Delete "$INSTDIR\收集岛仔诊断.cmd"
-  Delete "$INSTDIR\scripts\collect-diagnostics.ps1"
-  RMDir "$INSTDIR\scripts"
-  !endif
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   ${If} $DesktopChoice == 1
     CreateShortcut "$DESKTOP\${APP_NAME}.lnk" "$INSTDIR\${PROGRAM}"
   ${Else}
-    !ifndef MUSIC_ISLAND
-    Delete "$DESKTOP\${APP_NAME}.lnk"
-    !endif
   ${EndIf}
   ${If} $AutoStartChoice == 1
     WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${RUN_NAME}" '"$INSTDIR\${PROGRAM}"'
@@ -334,10 +295,6 @@ Section "安装"
   ${EndIf}
   CreateShortcut "$SMPROGRAMS\${APP_NAME}.lnk" "$INSTDIR\${PROGRAM}"
   CreateShortcut "$SMPROGRAMS\${APP_NAME}设置.lnk" "$INSTDIR\${PROGRAM}" "--settings"
-  !ifndef MUSIC_ISLAND
-  ; 岛仔打不开、卡死时的备用入口；能打开时用「设置 → 关于 → 收集诊断」。
-  CreateShortcut "$SMPROGRAMS\收集${APP_NAME}诊断.lnk" "$INSTDIR\${PROGRAM}" "--collect-diagnostics" "$INSTDIR\${PROGRAM}" 0
-  !endif
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "${DISPLAY_NAME}"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DesktopShortcut" "$DesktopChoice"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "${APP_VERSION}"
@@ -356,9 +313,6 @@ Section "安装"
   IntOp $0 $0 + $3
   IntOp $0 $0 + 8
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "EstimatedSize" $0
-  !ifndef MUSIC_ISLAND
-  Delete "$INSTDIR\uninstall.ps1"
-  !endif
   SetErrorLevel 0
 SectionEnd
 
@@ -370,18 +324,8 @@ FunctionEnd
 Section "Uninstall"
   Call un.CheckClosed
   Delete "$INSTDIR\${PROGRAM}"
-  !ifndef MUSIC_ISLAND
-  Delete "$INSTDIR\daozai-previous.exe"
-  Delete "$INSTDIR\daozai-v0.2-backup.exe"
-  !endif
   Delete "$INSTDIR\LICENSE"
   Delete "$INSTDIR\THIRD_PARTY_NOTICES.txt"
-  !ifndef MUSIC_ISLAND
-  Delete "$INSTDIR\uninstall.ps1"
-  Delete "$INSTDIR\收集岛仔诊断.cmd"
-  Delete "$INSTDIR\scripts\collect-diagnostics.ps1"
-  RMDir "$INSTDIR\scripts"
-  !endif
   Delete "$INSTDIR\Uninstall.exe"
   ReadRegStr $0 HKCU "${UNINSTALL_KEY}" "DesktopShortcut"
   ${If} $0 != "0"
@@ -389,9 +333,6 @@ Section "Uninstall"
   ${EndIf}
   Delete "$SMPROGRAMS\${APP_NAME}.lnk"
   Delete "$SMPROGRAMS\${APP_NAME}设置.lnk"
-  !ifndef MUSIC_ISLAND
-  Delete "$SMPROGRAMS\收集${APP_NAME}诊断.lnk"
-  !endif
   ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${RUN_NAME}"
   ${If} $0 == '"$INSTDIR\${PROGRAM}"'
     DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${RUN_NAME}"
