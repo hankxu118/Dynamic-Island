@@ -330,7 +330,8 @@ impl App {
         let h=if self.show_lyrics {28.0}else{20.0};
         let hit=c.hit(left-5.0,cy-h*0.5,width+10.0,h,id)
             .on_hover_cursor(egui::CursorIcon::PointingHand);
-        let (hover,pressed)=c.hover_t(&hit);
+        // The press is track-specific. The animation belongs to the single visible title.
+        let (hover,pressed)=c.hover_t_for(&hit,egui::Id::new("island-title-feedback"));
         if hover>0.01 {
             c.seg((left,cy+8.0),(left+width,cy+8.0),0.8,Color32::from_white_alpha((hover*110.0+pressed*60.0) as u8));
         }

@@ -259,9 +259,13 @@ impl<'a> Card<'a> {
     }
     /// 悬停 / 按下的平滑过渡量（0..1）。
     pub fn hover_t(&self, r: &Response) -> (f32, f32) {
+        self.hover_t_for(r, r.id)
+    }
+
+    pub(crate) fn hover_t_for(&self, r: &Response, animation: Id) -> (f32, f32) {
         let ctx = self.ui.ctx();
-        let h = ctx.animate_bool_with_time(r.id.with("h"), self.live && r.hovered(), 0.14);
-        let p = ctx.animate_bool_with_time(r.id.with("p"), self.live && r.is_pointer_button_down_on(), 0.07);
+        let h = ctx.animate_bool_with_time(animation.with("h"), self.live && r.hovered(), 0.14);
+        let p = ctx.animate_bool_with_time(animation.with("p"), self.live && r.is_pointer_button_down_on(), 0.07);
         (h, p)
     }
 

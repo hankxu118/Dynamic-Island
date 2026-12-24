@@ -76,10 +76,12 @@ impl App {
         let ctx=c.ui.ctx();
         let zone=c.clipped(X-1.,42.,LENGTH+2.,67.);
         let key=egui::Id::new((&self.ly.key,&self.media.album,self.media.song_id,lyrics.lines.len(),sync));
-        let id=key.with("context-index");
-        let slide=key.with("context-scroll");
+        // Store one position per view. The track key invalidates a manual scroll on song change.
+        let id=egui::Id::new("island-context-index");
+        let slide=egui::Id::new("island-context-scroll");
         let limit=lyrics.lines.len().saturating_sub(1);
-        let mut anchor=ctx.data(|m|m.get_temp::<(usize,f64)>(id)).unwrap_or((1.min(limit),0.));
+        let mut anchor=ctx.data(|m|m.get_temp::<(egui::Id,(usize,f64))>(id))
+            .filter(|(song,_)|*song==key).map(|(_,position)|position).unwrap_or((1.min(limit),0.));
         let wheel=ctx.input(|input|if c.live && input.pointer.hover_pos().is_some_and(|p|zone.painter.clip_rect().contains(p)){
             input.raw_scroll_delta.y
         }else{0.});
@@ -92,7 +94,7 @@ impl App {
             anchor.1=self.t+2.6;
             manual=true;
         }
-        ctx.data_mut(|m|m.insert_temp(id,anchor));
+        ctx.data_mut(|m|m.insert_temp(id,(key,anchor)));
         if sync && active.is_none() && !manual {
             ctx.data_mut(|m|m.remove::<motion::Scroll>(slide));
             c.centered_text(X,76.,crate::tr!("间奏","Instrumental"),17.,W::Semibold,Color32::from_white_alpha(194),H::Left);
@@ -137,7 +139,7 @@ impl App {
             }
         }
         if let Some(at)=seek {
-            ctx.data_mut(|m|m.remove::<(usize,f64)>(id));
+            ctx.data_mut(|m|m.remove::<(egui::Id,(usize,f64))>(id));
             self.island_seek(at,cmds);
         }
     }

@@ -97,20 +97,6 @@ pub fn load_fonts(ctx: &egui::Context) {
     ctx.set_fonts(shared_fonts().clone());
 }
 
-
-
-
-
-
-
-/// 测试导出「修复前」对照图：去掉藏文字体后的字体表。
-#[cfg(test)]
-pub(crate) fn fonts_without_tibetan()->FontDefinitions {
-    let mut fonts=shared_fonts().clone();
-    for list in fonts.families.values_mut() {list.retain(|key|key!="tibetan");}
-    fonts
-}
-
 fn shared_fonts()->&'static FontDefinitions {
     static FONTS:std::sync::OnceLock<FontDefinitions>=std::sync::OnceLock::new();
     FONTS.get_or_init(build_fonts)

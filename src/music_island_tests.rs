@@ -225,6 +225,39 @@ fn island_panel_layout_seeking_volume_and_pin() {
 }
 
 #[test]
+fn music_island_track_change_reuses_scroll_state_and_cancels_a_title_press() {
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=player(410);
+    expand(&mut h);
+    h.app.hold_open=true;
+    let text=(1..=10).map(|i|format!("测试第 {i} 行")).collect::<Vec<_>>().join("\n");
+    let lyrics=crate::lyrics::from_plain(&text);
+    h.app.set_lyrics(&h.media.title,&h.media.artist,h.media.duration,lyrics.clone());
+    let pointer=h.app.last_island.center()+Vec2::new(95.0,0.0);
+    h.hover(pointer,0.4);
+    h.frame(vec![egui::Event::MouseWheel{unit:egui::MouseWheelUnit::Point,delta:Vec2::new(0.0,-120.0),modifiers:Default::default()}]);
+    h.hover(pointer,0.4);
+    assert!(shape_text(&h,"测试第 7 行").is_some());
+    let title=shape_text(&h,"晚风经过").unwrap().center();
+    let press=|pressed|egui::Event::PointerButton{pos:title,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
+    h.hover(title,0.1);
+    h.cmds.clear();
+    h.frame(vec![press(true)]);
+    let initial=h.ctx.data(|d|d.len());
+    for i in 0..24 {
+        h.media.title=format!("切歌测试 {i}");
+        h.media.song_id=Some(i+1);
+        h.frame(if i==0 {vec![press(false)]} else {vec![]});
+        h.app.set_lyrics(&h.media.title,&h.media.artist,h.media.duration,lyrics.clone());
+        h.frame(vec![]);
+        assert!(shape_text(&h,"测试第 1 行").is_some());
+        assert!(shape_text(&h,"测试第 7 行").is_none());
+    }
+    assert!(h.ctx.data(|d|d.len())<=initial+2,"persistent scroll slots grew with track count");
+    assert!(!h.cmds.iter().any(|cmd|matches!(cmd,Cmd::OpenMusicPlayer(_))));
+}
+
+#[test]
 fn island_switch_track_clears_artwork_lyrics_and_seek_even_for_same_title() {
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     let mut h=player(410);

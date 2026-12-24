@@ -619,6 +619,11 @@ impl Focus {
     }
 
     pub(crate) fn end_pass(&mut self, used_ids: &IdMap<Rect>) {
+        // Track-specific controls change IDs even without keyboard navigation.
+        // Bound the focus cache by this pass's widget count on pointer-only desktops.
+        if self.focus_widgets_cache.len() > used_ids.len() {
+            self.focus_widgets_cache.retain(|id, _| used_ids.contains_key(id));
+        }
         if self.focus_direction.is_cardinal() {
             if let Some(found_widget) = self.find_widget_in_direction(used_ids) {
                 self.focused_widget = Some(FocusWidget::new(found_widget));

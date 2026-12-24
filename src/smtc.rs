@@ -1015,57 +1015,6 @@ fn try_init_winrt()->windows::core::Result<MediaApartment> {unsafe{windows::Win3
 #[cfg(windows)]
 fn init_winrt()->Option<MediaApartment> {try_init_winrt().ok()}
 
-#[cfg(windows)]
-pub(crate) fn diagnostic_sessions() -> Result<Vec<serde_json::Value>, MediaQueryError> {
-    use windows::Media::{
-        Control::{GlobalSystemMediaTransportControlsSessionManager as Manager,
-            GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status},
-        MediaPlaybackType as Kind,
-    };
-    let _apartment = try_init_winrt().map_err(|error| MediaQueryError::windows("CoIncrementMTAUsage", error))?;
-    let manager = media_result_in(&crate::resources::ASYNC, Manager::RequestAsync)
-        .map_err(|error| error.in_operation("RequestAsync"))?;
-    let sessions = manager.GetSessions().map_err(|error| MediaQueryError::windows("GetSessions", error))?;
-    let count = sessions.Size().map_err(|error| MediaQueryError::windows("GetSessions.Size", error))?;
-    (0..count).map(|index| {
-        let session = sessions.GetAt(index).map_err(|error| MediaQueryError::windows("GetSessions.GetAt", error))?;
-        let source = session.SourceAppUserModelId().ok().map(|id| id.to_string());
-        let playback = session.GetPlaybackInfo().ok();
-        let status = playback.as_ref().and_then(|info| info.PlaybackStatus().ok())
-            .map(|status| match status {
-                Status::Closed => "Closed",
-                Status::Opened => "Opened",
-                Status::Changing => "Changing",
-                Status::Stopped => "Stopped",
-                Status::Playing => "Playing",
-                Status::Paused => "Paused",
-                _ => "Unknown",
-            });
-        let kind = playback.and_then(|info| info.PlaybackType().ok())
-            .and_then(|kind| kind.Value().ok()).map(|kind| match kind {
-                Kind::Music => "Music",
-                Kind::Video => "Video",
-                Kind::Image => "Image",
-                _ => "Unknown",
-            });
-        let duration = session.GetTimelineProperties().ok()
-            .and_then(|timeline| timeline.EndTime().ok()).is_some_and(|end| end.Duration > 0);
-        let property_query = media_result_for(&crate::resources::ASYNC, source.as_deref().unwrap_or_default(), || session.TryGetMediaPropertiesAsync());
-        let properties = property_query.as_ref().ok();
-        let mut row = serde_json::json!({
-            "Source": source, "Status": status, "Type": kind, "HasDuration": duration,
-            "HasTitle": properties.and_then(|p| p.Title().ok()).is_some_and(|s| !s.is_empty()),
-            "HasArtist": properties.and_then(|p| p.Artist().ok()).is_some_and(|s| !s.is_empty()),
-            "HasAlbum": properties.and_then(|p| p.AlbumTitle().ok()).is_some_and(|s| !s.is_empty()),
-            "HasThumbnail": properties.is_some_and(|p| p.Thumbnail().is_ok()),
-        });
-        if let Err(error) = property_query {
-            row["PropertiesQueryError"] = error.in_operation("TryGetMediaPropertiesAsync").json();
-        }
-        Ok(row)
-    }).collect()
-}
-
 #[cfg(not(windows))]
 fn init_winrt() {}
 
