@@ -1,48 +1,15 @@
-# Dynamic Island
+<h1 align="center">Dynamic Island</h1>
 
-**听歌时看歌词，暂停时看时间。**
+<p align="center">只为音乐。听歌时看歌词，暂停时看时间。</p>
 
-Windows 桌面上的一条小胶囊。平时只显示封面、当前这一句和播放进度。鼠标移上去，再展开播放器。
+<p align="center">
+  <a href="docs/screens.md"><img src="docs/images/expanded.png" width="538" alt="封面、同步歌词和播放控制"></a>
+</p>
 
-![收起时的歌词胶囊](docs/images/bar-b.png)
+<p align="center">
+  <a href="https://github.com/hankxu118/Dynamic-Island/releases/latest">下载 Windows 版</a> · <a href="docs/guide.md">使用说明</a>
+</p>
 
-![展开后，左侧是封面，右侧是同步歌词和播放控制](docs/images/expanded.png)
-
-[下载 Windows x64 安装包](https://github.com/hankxu118/Dynamic-Island/releases/latest) · [界面预览](docs/screens.md) · [版本记录](CHANGELOG.md)
-
-## 日常使用
-
-- **看词**　默认显示一句。右键选择「开启多行歌词」，就能看到上下两句。支持逐字高亮和点击同步歌词跳转。
-- **听歌**　点封面保持展开，再点一次解除。点歌名回到播放器。切歌、拖进度、调音量都能在岛上完成。
-- **靠边放**　右键取消固定，拖到屏幕四边或任务栏。放进任务栏后，胶囊留在原位，歌词卡片从上方展开。
-- **收起来**　暂停后只留一个小时钟。没有托盘图标，右键就能设置或退出。
-
-![任务栏保留胶囊，上方显示歌词卡片](docs/images/taskbar-dual.png)
-
-## 常见问题
-
-**能配合哪些播放器？**
-
-先用 Apple Music、网易云音乐、QQ 音乐或 Spotify 开始播放。识别和控制取决于播放器向 Windows 提供的媒体信息。部分歌曲可能没有同步歌词，部分播放器可能不支持跳转。
-
-**歌词快了或慢了？**
-
-右键打开「设置 → 音乐与歌词 → 时间偏移」。默认提前 0.35 秒。歌词慢了就调大，快了就调小。设为 0.00 秒即可取消补偿。所有播放器共用这个值。
-
-**如何改外观？**
-
-「外形」里可以切换圆角矩形和圆头胶囊，选择跟随封面、纯黑或纯白。设置窗口支持顶部导航和左侧栏，保留 Windows 窗口按钮。
-
-## 安装与隐私
-
-安装包适用于 Windows x64，尚未签名。可在发布页核对 SHA-256。旧版「灵动岛」用户请先关闭旧自启、退出并卸载旧程序，再安装新版。沿用原配置目录，避免和原版岛仔同时运行。
-
-歌曲信息来自本机播放器。匹配歌词和补充封面时，应用可能向在线音乐服务查询歌名、歌手等信息。设置和缓存保存在本机。
-
-## 项目说明
-
-2.2.6 是 2.x 的最终版，只做音乐。仓库提供 Windows 音乐版源码和安装包，保留复用的上游模块。独立开发，与 Apple 无隶属关系。
-
-[岛仔 v0.6.80](https://github.com/Renly1994/xiaotang-daozai) · Melos v2.0.20
-
-[本地构建](docs/build.md) · [MIT 许可证](LICENSE) · [第三方声明](THIRD_PARTY_NOTICES.txt)
+<p align="center">
+  <sub><a href="https://github.com/Renly1994/xiaotang-daozai">岛仔 v0.6.80</a> · <a href="https://github.com/Yourkaikai/Melos">Melos v2.0.20</a></sub>
+</p>
