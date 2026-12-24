@@ -1190,6 +1190,12 @@ impl eframe::App for Shell {
         };
         #[cfg(not(windows))]
         let repaint_after = out.repaint_after;
+        let repaint_after = if repaint_after > Duration::from_secs(1) {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+            clock_refresh_delay(repaint_after, now, update_start.elapsed())
+        } else {
+            repaint_after
+        };
         schedule_repaint(ctx, repaint_after);
         // 只记慢帧：卡顿反馈时能直接看出是渲染慢还是输入被吞（页面/展开状态一并记下）。
         let elapsed = frame_start.elapsed();
@@ -1271,6 +1277,17 @@ fn transition_readback_wait(
     (!wait.is_zero()).then_some(wait)
 }
 
+// The compact clock shows minutes. A frame that straddled a minute boundary
+// needs a fresh timestamp immediately, even if its normal fallback is seconds away.
+fn clock_refresh_delay(interval: Duration, now: Duration, spent: Duration) -> Duration {
+    let elapsed = Duration::new(now.as_secs() % 60, now.subsec_nanos());
+    if elapsed < spent {
+        Duration::ZERO
+    } else {
+        interval.min(Duration::from_secs(60) - elapsed)
+    }
+}
+
 fn schedule_repaint(ctx: &egui::Context, interval: Duration) {
     // egui 会预减一帧；本程序自行调度刷新，补回后才能保持实际的等待间隔。
     let predicted = ctx.input(|i| Duration::from_secs_f32(i.predicted_dt));
@@ -1280,6 +1297,16 @@ fn schedule_repaint(ctx: &egui::Context, interval: Duration) {
 #[cfg(test)]
 mod repaint_tests {
     use super::*;
+
+    #[test]
+    fn idle_repaint_never_delays_the_clock_or_input() {
+        let interval = Duration::from_secs(5);
+        let delay = |ms| clock_refresh_delay(interval, Duration::from_millis(ms), Duration::from_millis(3));
+        assert_eq!(delay(113_000), interval);
+        assert_eq!(delay(119_968), Duration::from_millis(32));
+        assert_eq!(delay(120_001), Duration::ZERO);
+        assert_eq!(scheduled_delay(interval, 1.0 / 120.0, true), Duration::ZERO);
+    }
 
     fn scheduled_delay(interval: Duration, predicted_dt: f32, immediate: bool) -> Duration {
         let ctx = egui::Context::default();

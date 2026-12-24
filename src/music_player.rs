@@ -3,7 +3,7 @@ use super::*;
 #[path="island_lyric_motion.rs"] mod motion;
 #[path="lyric_performance.rs"] mod performance;
 #[path="single_lyric_panel.rs"] mod single;
-#[path="cover_texture.rs"] mod cover_texture;
+#[path="cover_texture.rs"] pub(super) mod cover_texture;
 #[path="side_music_capsule.rs"] mod side_music;
 pub(super) const SINGLE_W:f32=single::WIDTH;
 pub(super) const SINGLE_H:f32=single::HEIGHT;

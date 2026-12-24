@@ -143,6 +143,25 @@ fn island_capsule_timing_and_hover_controls() {
 }
 
 #[test]
+fn music_island_saves_idle_frames_without_throttling_open_playback() {
+    use std::time::Duration;
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=player(410);
+    h.app.settings.player.album_color=false;
+    assert_eq!(h.frame_at_refresh(vec![],60.),Duration::from_millis(50));
+    h.media.playing=false;
+    for _ in 0..120 {h.frame(vec![]);}
+    assert_eq!(h.frame_at_refresh(vec![],60.),Duration::from_secs(5));
+    assert_eq!(h.app.media_poll_interval(),crate::smtc::POLL_BACKGROUND);
+    expand(&mut h);
+    assert_eq!(h.app.media_poll_interval(),crate::smtc::POLL_LYRICS);
+    h.media.playing=true;
+    for _ in 0..35 {h.frame(vec![]);}
+    assert_eq!(h.app.media_poll_interval(),crate::smtc::POLL_FAST);
+    assert!(h.frame_at_refresh(vec![],60.)<=Duration::from_secs_f64(1./30.));
+}
+
+#[test]
 fn music_island_clock_is_minimal_local_and_reversible() {
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     let mut h=player(410);

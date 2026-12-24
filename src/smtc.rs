@@ -1159,7 +1159,12 @@ impl Poller {
             if let Some(worker)=&self.worker {worker.thread().unpark();}
         }
     }
-    pub fn store(&self,enabled:bool,order:std::sync::atomic::Ordering){self.enabled.store(enabled,order);}
+    pub fn store(&self,enabled:bool,order:std::sync::atomic::Ordering){
+        if self.enabled.load(std::sync::atomic::Ordering::Relaxed)!=enabled {
+            self.enabled.store(enabled,order);
+            if let Some(worker)=&self.worker {worker.thread().unpark();}
+        }
+    }
     /// 调整采样间隔；变快时立即唤醒采样线程补查一次，展开音乐页或点控制按钮后马上看到最新状态。
     pub fn set_interval(&self,interval:Duration){
         let ms=interval.as_millis().clamp(50,10_000) as u32;
@@ -1205,9 +1210,21 @@ pub fn spawn_poller(state: Shared,ctx:eframe::egui::Context)->Poller {
             if stopped.load(std::sync::atomic::Ordering::Acquire) || Arc::strong_count(&state)==1{break;}
             if !active.load(std::sync::atomic::Ordering::Relaxed){
                 artwork.clear(false);playback_clock=PlaybackClock::default();memory=MediaMemory::default();selected_source.clear();
-                #[cfg(windows)] {netease=netease_playback::Reader::default();bodian=bodian::Reader::default();kuwo=kuwo::Reader::default();}
+                volume=crate::music_volume::Reader::default();
+                #[cfg(windows)] {
+                    netease=netease_playback::Reader::default();
+                    bodian=bodian::Reader::default();
+                    kuwo=kuwo::Reader::default();
+                    local_art=local_artwork::LocalArtwork::default();
+                    cover_search=cover_search::CoverSearch::default();
+                    gaps=music_gaps::Tracker::default();
+                }
                 if let Ok(mut current)=state.lock(){if !current.title.is_empty(){*current=NowPlaying::default();ctx.request_repaint();}}
-                std::thread::park_timeout(Duration::from_millis(250));continue;
+                // Both re-enabling the player and dropping this poller unpark the worker.
+                while !active.load(std::sync::atomic::Ordering::Acquire) && !stopped.load(std::sync::atomic::Ordering::Acquire) {
+                    std::thread::park();
+                }
+                continue;
             }
             let include_web=browser_pref.load(std::sync::atomic::Ordering::Relaxed);
             artwork.browser_audio=include_web;
@@ -1352,6 +1369,23 @@ mod tests {
         let until=std::time::Instant::now()+Duration::from_secs(2);
         while crate::resources::CONTROL.active()>0 && std::time::Instant::now()<until{std::thread::sleep(Duration::from_millis(5));}
         assert_eq!(admitted,8,"播放器卡住时只允许有限的排队操作");assert_eq!(crate::resources::CONTROL.active(),0);
+    }
+    #[test]
+    fn disabled_poller_wakes_on_a_change_of_state() {
+        use std::sync::{atomic::{AtomicBool,AtomicU32,Ordering},mpsc};
+        let (tx,rx)=mpsc::channel();
+        let enabled=Arc::new(AtomicBool::new(false));
+        let active=enabled.clone();
+        let worker=std::thread::spawn(move||{
+            while !active.load(Ordering::Acquire){std::thread::park();}
+            tx.send(()).unwrap();
+        });
+        let poller=Poller{enabled,worker:Some(worker),browser_audio:Arc::new(AtomicBool::new(false)),
+            stop:Arc::new(AtomicBool::new(false)),interval_ms:Arc::new(AtomicU32::new(1000))};
+        poller.store(false,Ordering::Relaxed);
+        assert!(rx.recv_timeout(Duration::from_millis(25)).is_err());
+        poller.store(true,Ordering::Relaxed);
+        rx.recv_timeout(Duration::from_secs(2)).unwrap();
     }
     #[test]
     fn resource_poller_stops_even_when_shared_state_is_still_owned(){

@@ -1169,9 +1169,9 @@ impl App {
     }
 
     pub fn media_poll_interval(&self) -> std::time::Duration {
-        if self.open && self.page == MUSIC_PAGE {
+        if self.open && self.page == MUSIC_PAGE && self.media.playing {
             crate::smtc::POLL_FAST
-        } else if self.island_lyrics_active() && !self.open {
+        } else if (self.open && !self.media.title.is_empty()) || self.island_lyrics_active() {
             crate::smtc::POLL_LYRICS
         } else {
             crate::smtc::POLL_BACKGROUND
@@ -2141,11 +2141,18 @@ impl App {
             || self.hover_since.is_some() && !self.open
             || self.leave_since.is_some()
             || self.toast.is_some();
-        let ambient = (self.media.playing && (self.open || !minimal_pill))
-            || (self.settings.player.album_color && self.fluid.animating());
+        let tinting = self.settings.player.album_color && self.fluid.animating();
+        let ambient = (self.media.playing && (self.open || !minimal_pill)) || tinting;
         let animating = transitioning || ambient;
+        let quiet = !self.open && !inside && !self.settings_open && !transitioning && !tinting;
         let repaint_after = if interactive_transition {
             env.interaction_interval
+        } else if quiet && self.music_clock() {
+            // Input, foreground, display and media changes still wake the viewport immediately.
+            // The native host shortens this fallback at the next change of minute.
+            Duration::from_secs(5)
+        } else if quiet && ambient {
+            Duration::from_millis(50)
         } else if animating {
             Duration::from_secs_f64(1. / 30.)
         } else {
@@ -3023,7 +3030,7 @@ impl App {
             self.music_volume_open = false;
             self.media = NowPlaying::default();
             self.media_anchor = (String::new(), 0.0, 0.0, false);
-            self.music_artwork = None;
+            if self.music_artwork.take().is_some() { music_player::cover_texture::release(ctx); }
             self.hold_open = false;
             self.ly = LyricsState::default();
             return;
@@ -3080,13 +3087,11 @@ impl App {
                 .as_ref()
                 .is_some_and(|(old, _)| std::sync::Arc::ptr_eq(old, image))
             {
-                self.music_artwork = Some((
-                    image.clone(),
-                    ctx.load_texture("music-artwork", image.clone(), egui::TextureOptions::LINEAR),
-                ));
+                if self.music_artwork.is_some() { music_player::cover_texture::release(ctx); }
+                self.music_artwork = Some((image.clone(), music_player::cover_texture::preview(ctx, image)));
             }
-        } else {
-            self.music_artwork = None;
+        } else if self.music_artwork.take().is_some() {
+            music_player::cover_texture::release(ctx);
         }
     }
 
