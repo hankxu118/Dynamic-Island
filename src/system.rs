@@ -1,15 +1,12 @@
 //! Foreground windows, fullscreen detection and player selection.
 use std::time::{Duration, Instant};
-use windows::core::{Result, HSTRING, PWSTR};
+use windows::core::{Result, HSTRING};
 use windows::Win32::Foundation::{CloseHandle, HWND, RECT};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
-use windows::Win32::System::Threading::{
-    GetCurrentProcessId, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
-    PROCESS_QUERY_LIMITED_INFORMATION,
-};
+use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
 use windows::Win32::UI::WindowsAndMessaging::*;
 pub fn screen_locked() -> bool {
@@ -170,14 +167,11 @@ unsafe fn log_maximized_exclusion(hwnd: HWND, window: RECT, monitor: RECT) {
         return;
     }
     *logged = hwnd.0 as isize;
-    let mut cls = [0u16; 128];
-    let n = GetClassNameW(hwnd, &mut cls);
     let mut c = RECT::default();
     let _ = GetClientRect(hwnd, &mut c);
     let line = format!(
-        "{} 普通最大化不隐藏：类名={} 样式=0x{:08x} 扩展=0x{:08x} 窗口={:?} 客户区={}×{} 屏幕={:?}",
+        "{} 普通最大化不隐藏：样式=0x{:08x} 扩展=0x{:08x} 窗口={:?} 客户区={}×{} 屏幕={:?}",
         chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
-        String::from_utf16_lossy(&cls[..n.max(0) as usize]),
         GetWindowLongPtrW(hwnd, GWL_STYLE) as u32,
         GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32,
         (window.left, window.top, window.right, window.bottom),
@@ -237,18 +231,19 @@ struct FullscreenWindow {
 }
 
 impl FullscreenWindow {
-    unsafe fn new(hwnd: HWND, foreground: Foreground) -> Self {
-        let mut class = [0u16; 128];
-        let len = GetClassNameW(hwnd, &mut class).max(0) as usize;
-        let path = process_image_path(foreground.pid);
-        let exe = path
-            .as_deref()
-            .and_then(|p| std::path::Path::new(p).file_name())
-            .and_then(|name| name.to_str())
-            .unwrap_or_default();
+    unsafe fn new(hwnd: HWND, foreground: Foreground, detect_games: bool) -> Self {
+        let game_hint = if detect_games {
+            let mut class = [0u16; 128];
+            let len = GetClassNameW(hwnd, &mut class).max(0) as usize;
+            let class = String::from_utf16_lossy(&class[..len]);
+            owner_hint(foreground.pid, |exe| game_window_hint(&class, exe))
+                .unwrap_or_else(|| game_window_hint(&class, ""))
+        } else {
+            Some(false)
+        };
         Self {
             foreground,
-            game_hint: game_window_hint(&String::from_utf16_lossy(&class[..len]), exe),
+            game_hint,
             exclusive: None,
         }
     }
@@ -277,17 +272,24 @@ impl FullscreenWindow {
 }
 
 // 后台负责在窗口原地切换全屏时唤醒界面，前台切换事件可立即刷新同一份采样。
-pub fn fullscreen(foreground_changed: bool) -> Option<crate::display_layout::Fullscreen> {
+pub fn fullscreen(foreground_changed: bool, detect_games: bool) -> Option<crate::display_layout::Fullscreen> {
     use std::sync::Mutex;
     struct Tracker {
+        detect_games: bool,
         last: Option<FullscreenWindow>,
         sample: Option<(Instant, Option<crate::display_layout::Fullscreen>)>,
     }
     static TRACKER: Mutex<Tracker> = Mutex::new(Tracker {
+        detect_games: false,
         last: None,
         sample: None,
     });
     let mut tracker = TRACKER.lock().unwrap_or_else(|e| e.into_inner());
+    if tracker.detect_games != detect_games {
+        tracker.detect_games = detect_games;
+        tracker.last = None;
+        tracker.sample = None;
+    }
     if !foreground_changed {
         if let Some((at, activity)) = tracker.sample {
             if at.elapsed() < Duration::from_millis(90) {
@@ -295,7 +297,7 @@ pub fn fullscreen(foreground_changed: bool) -> Option<crate::display_layout::Ful
             }
         }
     }
-    let activity = unsafe { fullscreen_for_window(GetForegroundWindow(), &mut tracker.last) };
+    let activity = unsafe { fullscreen_for_window(GetForegroundWindow(), &mut tracker.last, detect_games) };
     tracker.sample = Some((Instant::now(), activity));
     activity
 }
@@ -303,6 +305,7 @@ pub fn fullscreen(foreground_changed: bool) -> Option<crate::display_layout::Ful
 unsafe fn fullscreen_for_window(
     hwnd: HWND,
     last: &mut Option<FullscreenWindow>,
+    detect_games: bool,
 ) -> Option<crate::display_layout::Fullscreen> {
     use crate::display_layout::Fullscreen;
     let now = (!hwnd.0.is_null()).then(|| foreground_info(hwnd));
@@ -328,7 +331,7 @@ unsafe fn fullscreen_for_window(
             if last.as_ref().is_some_and(|w| w.foreground != info) {
                 *last = None;
             }
-            let window = last.get_or_insert_with(|| FullscreenWindow::new(hwnd, info));
+            let window = last.get_or_insert_with(|| FullscreenWindow::new(hwnd, info, detect_games));
             return Some(Fullscreen {
                 monitor,
                 game: window.is_game(),
@@ -349,6 +352,18 @@ mod fullscreen_follow_tests {
         root_owner: 100,
         app_window: true,
     };
+
+    #[test]
+    fn fullscreen_identity_is_scoped_to_the_requested_owner_and_can_be_skipped() {
+        assert_eq!(owner_hint::<bool>(0, |_| panic!("invalid owner")), None);
+        let expected = std::env::current_exe().unwrap();
+        assert_eq!(owner_hint(std::process::id(), |name| {
+            expected.file_name().unwrap() == name && !name.contains(['/', '\\'])
+        }), Some(true));
+        let mut window = unsafe { FullscreenWindow::new(HWND::default(), MAX, false) };
+        assert!(!window.is_game());
+        assert!(window.exclusive.is_none());
+    }
 
     #[test]
     fn fullscreen_game_hints_distinguish_borderless_games_from_video_and_editors() {
@@ -557,18 +572,28 @@ unsafe fn visible_avoidance_rect(hwnd: HWND) -> Option<RECT> {
     Some(rect)
 }
 
-unsafe fn process_image_path(pid: u32) -> Option<String> {
-    let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
-    let mut path = vec![0u16; 32768];
-    let mut length = path.len() as u32;
-    let result =
-        QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(path.as_mut_ptr()), &mut length);
-    let _ = CloseHandle(process);
-    result.ok()?;
-    Some(String::from_utf16_lossy(&path[..length as usize]))
+// Only reached for an actual full-screen owner or an overlapping topmost
+// toolbar. Use the OS snapshot for that PID only. Do not open the process,
+// query its path or retain an application name.
+fn owner_hint<T>(pid: u32, classify: impl FnOnce(&str) -> T) -> Option<T> {
+    use windows::Win32::System::Diagnostics::ToolHelp::*;
+    if pid == 0 { return None; }
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut ok = Process32FirstW(snapshot, &mut entry).is_ok();
+        while ok && entry.th32ProcessID != pid {
+            ok = Process32NextW(snapshot, &mut entry).is_ok();
+        }
+        let _ = CloseHandle(snapshot);
+        if !ok { return None; }
+        let n = entry.szExeFile.iter().position(|&c| c==0).unwrap_or(entry.szExeFile.len());
+        Some(classify(&String::from_utf16_lossy(&entry.szExeFile[..n])))
+    }
 }
-
-// 无所有者的工具窗可能在岛仔启动时就已打开。只有同进程的主窗口唯一时才补认宿主。
 pub(crate) fn shortcut_target(
     path: &std::path::Path,
 ) -> std::result::Result<std::path::PathBuf, Box<dyn std::error::Error>> {
@@ -739,12 +764,19 @@ pub(crate) fn is_meeting_window(hwnd: HWND) -> bool {
         if pid == 0 || pid == GetCurrentProcessId() {
             return false;
         }
-        let Some(path) = process_image_path(pid) else {
-            return false;
+        // The overlap test already ran. Cache only the Boolean verdict, so
+        // a visible toolbar does not cause per-frame process-list work.
+        static TOOLBAR: std::sync::Mutex<Option<(u32, Instant, bool)>> = std::sync::Mutex::new(None);
+        let mut cache = TOOLBAR.lock().unwrap_or_else(|e| e.into_inner());
+        let meeting = match *cache {
+            Some((id, at, result)) if id == pid && at.elapsed() < Duration::from_secs(2) => result,
+            _ => {
+                let result = owner_hint(pid, |name| name.eq_ignore_ascii_case("wemeetapp.exe"))
+                    .unwrap_or(false);
+                *cache = Some((pid, Instant::now(), result));
+                result
+            }
         };
-        path.rsplit('\\')
-            .next()
-            .is_some_and(|name| name.eq_ignore_ascii_case("wemeetapp.exe"))
-            && visible_avoidance_rect(hwnd).is_some()
+        meeting && visible_avoidance_rect(hwnd).is_some()
     }
 }

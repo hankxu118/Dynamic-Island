@@ -1,5 +1,5 @@
 //! 系统跳转不可用时，定位播放器自己的进度控件并向该窗口发送消息。
-use windows::{core::{Interface,VARIANT},Win32::{Foundation::*,System::{Com::*,Threading::*},UI::{Accessibility::*,WindowsAndMessaging::*},Graphics::Gdi::ScreenToClient}};
+use windows::{core::{Interface,VARIANT},Win32::{Foundation::*,System::Com::*,UI::{Accessibility::*,WindowsAndMessaging::*},Graphics::Gdi::ScreenToClient}};
 use windows::Win32::UI::HiDpi::{SetThreadDpiAwarenessContext,DPI_AWARENESS_CONTEXT,DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 
@@ -18,27 +18,16 @@ fn point(rect:RECT,position:f64,duration:f64,inset:f64)->Option<POINT>{
     Some(POINT{x:((rect.left as f64+inset+(width-2.0*inset)*position/duration).round()as i32).min(rect.right-1),y:rect.top+(rect.bottom-rect.top)/2})
 }
 
-unsafe fn matches_player(hwnd:HWND,source:&str)->bool{
-    let mut pid=0;GetWindowThreadProcessId(hwnd,Some(&mut pid));
-    let Ok(process)=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,false,pid)else{return false;};
-    let mut name=[0u16;32768];let mut len=name.len()as u32;
-    let result=QueryFullProcessImageNameW(process,PROCESS_NAME_WIN32,windows::core::PWSTR(name.as_mut_ptr()),&mut len);
-    let _=CloseHandle(process);
-    result.is_ok() && String::from_utf16_lossy(&name[..len as usize]).rsplit('\\').next().is_some_and(|name|name.eq_ignore_ascii_case(source))
-}
-
-unsafe fn window(source:&str)->Option<HWND>{
-    struct Search<'a>{source:&'a str,apple:bool,found:Option<HWND>}
-    unsafe extern "system" fn visit(hwnd:HWND,param:LPARAM)->BOOL{
-        let search=&mut *(param.0 as *mut Search<'_>);
-        let mut name=[0u16;80];let n=if search.apple{GetWindowTextW(hwnd,&mut name)}else{GetClassNameW(hwnd,&mut name)};
-        let name=String::from_utf16_lossy(&name[..n.max(0)as usize]);
-        let player_window=name==(if search.apple{"Apple Music"}else{"TXGuiFoundation"});
-        if player_window && IsWindowVisible(hwnd).as_bool() && GetWindow(hwnd,GW_OWNER).is_err() && GetWindowTextLengthW(hwnd)>0 && matches_player(hwnd,search.source){search.found=Some(hwnd);return BOOL(0);}
-        BOOL(1)
-    }
+unsafe fn window(source:&str)->Option<(HWND,u32)>{
     let apple=super::apple_music::is_source(source);
-    let mut search=Search{source,apple,found:None};let _=EnumWindows(Some(visit),LPARAM(&mut search as *mut _ as isize));search.found
+    super::player_windows::find(source,|hwnd,pid|{
+        if !IsWindowVisible(hwnd).as_bool() || GetWindow(hwnd,GW_OWNER).is_ok(){return None;}
+        let mut name=[0u16;80];
+        let n=if apple{GetWindowTextW(hwnd,&mut name)}else{GetClassNameW(hwnd,&mut name)};
+        let name=String::from_utf16_lossy(&name[..n.max(0) as usize]);
+        let player_window=name==if apple{"Apple Music"}else{"TXGuiFoundation"};
+        (player_window && (apple || GetWindowTextLengthW(hwnd)>0)).then_some((hwnd,pid))
+    })
 }
 
 unsafe fn qq_bar(ui:&IUIAutomation,root:&IUIAutomationElement,duration:f64)->Option<IUIAutomationElement>{
@@ -89,10 +78,12 @@ pub(super) fn seek(source:&str,position:f64,duration:f64)->bool{
     let apple=super::apple_music::is_source(source);
     unsafe { (||->Option<()> {
         let _dpi=DpiContext(SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2));
-        let hwnd=window(source)?;
+        let (hwnd,pid)=window(source)?;
         if !IsWindowEnabled(hwnd).as_bool(){return None;}
         let ui=automation()?;
+        if super::player_windows::owner(hwnd)!=pid{return None;}
         let root=ui.ElementFromHandle(hwnd).ok()?;
+        if root.CurrentProcessId().ok()? as u32!=pid{return None;}
         if apple {
             let range=apple_bar(&ui,&root)?;let (_,max)=apple_value(&range,duration)?;
             if range.CurrentIsReadOnly().ok()?.as_bool() || !position.is_finite() || !(0.0..=max).contains(&position){return None;}

@@ -37,12 +37,6 @@ extern "system" {
     fn ReadProcessMemory(handle:Handle,address:usize,buffer:*mut c_void,size:usize,read:*mut usize)->i32;
     fn VirtualQueryEx(handle:Handle,address:usize,region:*mut Region,size:usize)->usize;
 }
-#[link(name="user32")]
-extern "system" {
-    fn EnumWindows(callback:unsafe extern "system" fn(Handle,isize)->i32,param:isize)->i32;
-    fn GetWindowTextW(window:Handle,text:*mut u16,size:i32)->i32;
-    fn GetWindowThreadProcessId(window:Handle,pid:*mut u32)->u32;
-}
 struct Process(Handle);
 impl Drop for Process {fn drop(&mut self){unsafe{CloseHandle(self.0);}}}
 
@@ -60,37 +54,19 @@ fn window_filename(text:&str,title:&str,artist:&str)->Option<String>{
 }
 
 fn current(title:&str,artist:&str)->Option<(u32,String)>{
-    struct Search<'a>{title:&'a str,artist:&'a str,result:Option<(u32,String)>}
-    unsafe extern "system" fn visit(window:Handle,param:isize)->i32{
-        let search=&mut *(param as *mut Search<'_>);
-        let mut text=[0u16;1024];let len=GetWindowTextW(window,text.as_mut_ptr(),1024);
-        if len<=0{return 1;}
-        let text=String::from_utf16_lossy(&text[..len as usize]);
-        let Some(filename)=window_filename(&text,search.title,search.artist)else{return 1;};
-        let mut pid=0;GetWindowThreadProcessId(window,&mut pid);
-        // 标题相似的其他窗口（如浏览器）只做有限查询，不申请内存读取权限。
-        if !super::player_process::image_is(pid,"KuGou.exe"){return 1;}
-        search.result=Some((pid,filename.to_owned()));0
-    }
-    let mut search=Search{title,artist,result:None};
-    unsafe{EnumWindows(visit,&mut search as *mut Search<'_> as isize);}
-    search.result
+    super::player_windows::kugou_title(|pid,text| {
+        window_filename(text,title,artist).map(|filename|(pid,filename))
+    })
 }
 
-/// 酷狗主窗口的歌曲标题（「歌手 - 歌名 - 酷狗音乐」），只取酷狗进程的窗口，供诊断时对照写法。
+/// 仅限核实过的酷狗窗口，最多收集四个歌曲名。
 fn kugou_windows()->Vec<String>{
-    unsafe extern "system" fn visit(window:Handle,param:isize)->i32{
-        let found=&mut *(param as *mut Vec<String>);
-        let mut text=[0u16;1024];let len=GetWindowTextW(window,text.as_mut_ptr(),1024);
-        if len<=0{return 1;}
-        let text=String::from_utf16_lossy(&text[..len as usize]);
-        let Some(song)=text.trim().strip_suffix(" - 酷狗音乐")else{return 1;};
-        let mut pid=0;GetWindowThreadProcessId(window,&mut pid);
-        if found.len()<4 && super::player_process::image_is(pid,"KuGou.exe") && !found.iter().any(|s|s==song){found.push(song.to_owned());}
-        1
-    }
     let mut found=Vec::new();
-    unsafe{EnumWindows(visit,&mut found as *mut Vec<String> as isize);}
+    super::player_windows::kugou_title(|_,text|{
+        let song=text.trim().strip_suffix(" - 酷狗音乐")?;
+        if !found.iter().any(|s|s==song) {found.push(song.to_owned());}
+        (found.len()==4).then_some(())
+    });
     found
 }
 
@@ -356,18 +332,10 @@ mod tests {
     }
     /// 正在播放的酷狗：主窗口标题形如「歌手 - 歌名 - 酷狗音乐」。
     fn kugou_now()->Option<(u32,String)>{
-        struct Found(Option<(u32,String)>);
-        unsafe extern "system" fn visit(window:Handle,param:isize)->i32{
-            let found=&mut *(param as *mut Found);
-            let mut text=[0u16;1024];let len=GetWindowTextW(window,text.as_mut_ptr(),1024);if len<=0{return 1;}
-            let text=String::from_utf16_lossy(&text[..len as usize]);
-            let Some(filename)=text.trim().strip_suffix(" - 酷狗音乐") else{return 1;};
-            if !filename.contains(" - "){return 1;}
-            let mut pid=0;GetWindowThreadProcessId(window,&mut pid);
-            if !super::super::player_process::image_is(pid,"KuGou.exe"){return 1;}
-            found.0=Some((pid,filename.to_owned()));0
-        }
-        let mut found=Found(None);unsafe{EnumWindows(visit,&mut found as *mut Found as isize);}found.0
+        super::super::player_windows::kugou_title(|pid,text|{
+            let song=text.trim().strip_suffix(" - 酷狗音乐")?;
+            song.contains(" - ").then(||(pid,song.to_owned()))
+        })
     }
     #[test]
     #[ignore="需要本机酷狗正在播放：只读扫描真实酷狗内存，强制从命中位置之后开始，验证绕回开头和跨轮续扫"]

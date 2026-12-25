@@ -43,6 +43,9 @@ mod netease_seek;
 #[path="player_process.rs"]
 pub(crate) mod player_process;
 #[cfg(windows)]
+#[path="player_windows.rs"]
+pub(crate) mod player_windows;
+#[cfg(windows)]
 #[path="music_log.rs"]
 pub(crate) mod music_log;
 #[cfg(windows)]
@@ -770,7 +773,7 @@ fn read_session(session:&windows::Media::Control::GlobalSystemMediaTransportCont
             position=current;if total>0.0{duration=total;}sampled_at=Some(std::time::Instant::now());has_position=true;
         }
     }
-    if source.to_ascii_lowercase().contains("kugou") {
+    if matches!(source.to_ascii_lowercase().as_str(),"kugou"|"kugou.exe") {
         let clock=&mut artwork.kugou_timeline;
         let now=std::time::Instant::now();
         let fresh=clock.begin(&title,&artist,event_time_ms,raw_position,duration,now);

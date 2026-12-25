@@ -736,9 +736,13 @@ impl eframe::App for Shell {
         {
             let island = daozai::display_layout::selected(&self.app.displays, self.app.island_display_id())
                 .map(|d| d.bounds);
-            (self.hidden, game_guard) = self
-                .app
-                .update_fullscreen(daozai::system::fullscreen(foreground_changed), island);
+            let detect_games = self.app.settings.fullscreen_game_guard;
+            let activity = if self.app.settings.hide_fullscreen || detect_games {
+                daozai::system::fullscreen(foreground_changed, detect_games)
+            } else {
+                None
+            };
+            (self.hidden, game_guard) = self.app.update_fullscreen(activity, island);
         }
         let mut env = self.env(ctx);
         if let Some((message, origin, rx)) = &self.seek_rx {

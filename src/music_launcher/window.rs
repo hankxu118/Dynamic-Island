@@ -1,6 +1,6 @@
 //! 优先还原当前播放器的主窗口。仅允许使用预先指定的商店应用标识激活播放器。
 use crate::smtc::player_process;
-use windows::Win32::{Foundation::{BOOL,HWND,LPARAM},Graphics::Dwm::{DwmGetWindowAttribute,DWMWA_CLOAKED},UI::WindowsAndMessaging::*};
+use windows::Win32::{Foundation::HWND,Graphics::Dwm::{DwmGetWindowAttribute,DWMWA_CLOAKED},UI::WindowsAndMessaging::*};
 
 fn window_pid(window:HWND)->u32 {
     let mut pid=0;
@@ -62,19 +62,16 @@ fn find(source:&str)->Option<HWND>{
     let pids=player_process::pids_named(&crate::music_volume::process_exe(source)?);
     if pids.is_empty(){return None;}
     let known=super::player_index(exe.as_deref().unwrap_or(source)).is_some();
-    unsafe extern "system" fn collect(window:HWND,data:LPARAM)->BOOL {
-        (*(data.0 as *mut Vec<HWND>)).push(window);
-        BOOL(1)
-    }
-    let mut windows=Vec::<HWND>::new();
-    unsafe{EnumWindows(Some(collect),LPARAM((&mut windows as *mut Vec<HWND>) as isize))}.ok()?;
+    let windows=crate::smtc::player_windows::candidates(&pids)?;
     let mut candidates=Vec::new();
     for window in windows {
         let pid=window_pid(window);
-        if !pids.contains(&pid){continue;}
+        if !pids.contains(&pid) || !matches_source(pid,source,exe.as_deref()) || window_pid(window)!=pid {
+            continue;
+        }
         let Some(primary)=(unsafe{frame(window,exe.as_deref(),known)})else{continue;};
-        if matches_source(pid,source,exe.as_deref()){
-            if apple && !unsafe{IsWindowVisible(window).as_bool()}{continue;}
+        if apple && !unsafe{IsWindowVisible(window).as_bool()}{continue;}
+        if window_pid(window)==pid {
             candidates.push((window,primary || apple && unsafe{apple_main(window)}));
         }
     }

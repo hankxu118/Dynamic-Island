@@ -1,5 +1,10 @@
 # 版本记录 · Releases
 
+## [2.4.5](https://github.com/hankxu118/Dynamic-Island/releases/tag/v2.4.5) · Windows x64
+
+- 播放器唤回、进度跳转和酷狗曲目信息补全都先核实窗口归属，只读取匹配的播放器窗口。
+- Dynamic Island verifies which app owns a window before switching to a player, seeking or looking up track details in KuGou.
+
 ## [2.4.4](https://github.com/hankxu118/Dynamic-Island/releases/tag/v2.4.4) · Windows x64
 
 - 自动识别常用音乐播放器，也可以手动添加。
