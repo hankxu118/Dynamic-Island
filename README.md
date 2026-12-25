@@ -15,6 +15,11 @@
 </p>
 
 <p align="center">
+  支持网易云音乐、QQ 音乐、酷狗音乐、Apple&nbsp;Music 和 Spotify。<br>
+  Works with Apple Music, Spotify, NetEase&nbsp;Cloud&nbsp;Music, QQ Music and KuGou.
+</p>
+
+<p align="center">
   <a href="https://github.com/hankxu118/Dynamic-Island/releases/latest"><strong>下载 · Download for Windows x64</strong></a><br>
   <a href="docs/screens.md">预览 · Gallery</a>
   &nbsp; · &nbsp; <a href="docs/guide.md">使用说明 · Guide</a>
