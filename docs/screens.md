@@ -13,13 +13,11 @@ Follow the current line, hover for lyrics and controls, or click a line to repla
   <img src="images/expanded.png" width="720" alt="顶部展开，多行歌词 · Expanded island with multiple lines of lyrics">
 </p>
 
-<details>
-<summary>单行歌词 · Single-line lyrics</summary>
+### 单行歌词 · Single-line lyrics
 
 <p align="center">
   <img src="images/single.png" width="720" alt="顶部展开，单行歌词 · Expanded island with one line of lyrics">
 </p>
-</details>
 
 ## 全屏 · Full screen
 
