@@ -1,30 +1,38 @@
-# 界面预览
+# 界面预览 · Gallery
 
-示例歌曲和封面由项目的测试程序绘制。设置页的原生标题栏由 Windows 提供。
+## 任务栏 · Taskbar
 
-## 听歌时
+![任务栏同步歌词和播放控制 · Synced lyrics and controls](images/taskbar-dual.png)
 
-![圆角矩形](images/bar-a.png)
-![圆头胶囊](images/bar-b.png)
+![任务栏间奏声纹 · Taskbar waveform](images/interlude-taskbar.png)
 
-![单行歌词](images/single.png)
-![多行歌词](images/expanded.png)
+## 全屏 · Full screen
 
-## 暂停时
+![全屏播放器 · Full-screen player](images/fullscreen-landscape.png)
 
-![时钟](images/clock-top.png)
+## 桌面 · Desktop
 
-## 放在任务栏
+![单行歌词 · Single line](images/single.png)
+![多行歌词 · Multiple lines](images/expanded.png)
+![间奏声纹 · Waveform between verses](images/interlude.png)
+![暂停时钟 · Clock when paused](images/clock-top.png)
 
-![任务栏和展开的歌词卡片](images/taskbar-dual.png)
+## 外形 · Appearance
 
-## 右键菜单
+![圆角矩形 · Rounded rectangle](images/bar-a.png)
+![圆头胶囊 · Capsule](images/bar-b.png)
 
-![右键菜单](images/menu-dark.png)
+## 播放器 · Music apps
 
-## 设置
+![自动识别音乐应用 · Music app discovery](images/music-picker-three.png)
 
-![顶栏导航](images/nav-day-top.png)
-![侧栏导航](images/nav-night-left.png)
-![歌词时间偏移](images/prefs-day-jump.png)
-![通用设置和版本信息](images/prefs-night-general.png)
+## 菜单与设置 · Menu and settings
+
+![右键菜单 · Context menu](images/menu-dark.png)
+
+![顶部导航 · Top navigation](images/nav-day-top.png)
+![侧栏导航 · Sidebar navigation](images/nav-night-left.png)
+![歌词时间偏移 · Lyrics timing](images/prefs-day-jump.png)
+![通用设置 · General settings](images/prefs-night-general.png)
+
+<sub>应用内示例画面 · App previews with sample content</sub>

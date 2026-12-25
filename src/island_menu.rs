@@ -32,7 +32,7 @@ fn placement(point: Pos2, work: Option<Bounds>, scale: f32) -> Pos2 {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Action {
-    Multiline, Lock, Highlight, Color, Startup, About, Settings, Quit,
+    Multiline, Lock, Cover, Album, Black, White, Startup, About, Settings, Quit,
 }
 
 #[derive(Clone, Copy)]
@@ -41,8 +41,8 @@ struct MenuOptions {
     dark: bool,
     multiline: bool,
     locked: bool,
-    highlight: bool,
-    color: bool,
+    cover_hidden: bool,
+    color: u8,
     startup: AutostartState,
 }
 
@@ -92,7 +92,9 @@ impl App {
         let options = MenuOptions {
             dark, accent: accent(dark),
             multiline: player.multiline, locked: player.position_locked,
-            highlight: player.highlight, color: player.album_color, startup: menu.startup,
+            cover_hidden: player.hide_cover,
+            color: if player.album_color {0} else if self.settings.skin == model::Skin::Cream {2} else {1},
+            startup: menu.startup,
         };
         let id = egui::ViewportId::from_hash_of(menu_id());
         let builder = egui::ViewportBuilder::default()
@@ -148,10 +150,14 @@ impl App {
         match action? {
             Action::Multiline => self.settings.player.multiline = !options.multiline,
             Action::Lock => self.settings.player.position_locked = !options.locked,
-            Action::Highlight => self.settings.player.highlight = !options.highlight,
-            Action::Color => {
-                self.settings.player.album_color = !options.color;
-                if !options.color { self.settings.skin = model::Skin::Classic; }
+            Action::Cover => {
+                self.settings.player.hide_cover = !options.cover_hidden;
+                // Do not strand an expanded player without its unpin target.
+                if self.settings.player.hide_cover {self.hold_open=false;}
+            }
+            chosen @ (Action::Album | Action::Black | Action::White) => {
+                self.settings.player.album_color = chosen == Action::Album;
+                self.settings.skin = if chosen == Action::White { model::Skin::Cream } else { model::Skin::Classic };
             }
             Action::Startup => return Some(Cmd::SetAutostart(menu.startup != AutostartState::On)),
             Action::Settings => { self.open_settings(); return None; }
@@ -168,13 +174,14 @@ pub(crate) const SIZE: Vec2 = Vec2::new(326.0, 276.0);
 
 fn rgb(c: u32) -> Color32 { Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8) }
 
-// The same teal as the settings window. It only ever means on or focused.
-fn accent(dark: bool) -> Color32 { rgb(if dark { 0x5CCFC4 } else { 0x0B6E69 }) }
+// The same graphite and silver as the settings window. It means on or focused.
+fn accent(dark: bool) -> Color32 { crate::theme::control_accent(dark) }
 
 impl Action {
-    const ALL: [Self; 8] = [
-        Self::Multiline, Self::Lock, Self::Highlight,
-        Self::Color, Self::Startup, Self::About, Self::Settings, Self::Quit,
+    const ALL: [Self; 10] = [
+        Self::Multiline, Self::Lock, Self::Cover,
+        Self::Album, Self::Black, Self::White,
+        Self::Startup, Self::About, Self::Settings, Self::Quit,
     ];
     fn dismiss(self) -> bool {
         matches!(self, Self::About | Self::Settings | Self::Quit)
@@ -185,8 +192,11 @@ impl Action {
             Self::Multiline => crate::tr!("开启多行歌词","Enable multi-line lyrics"),
             Self::Lock if o.locked => crate::tr!("取消固定","Unlock"),
             Self::Lock => crate::tr!("固定位置","Lock position"),
-            Self::Highlight => crate::tr!("逐字高亮","Highlight"),
-            Self::Color => crate::tr!("跟随封面","Cover color"),
+            Self::Cover if o.cover_hidden => crate::tr!("显示封面","Show cover"),
+            Self::Cover => crate::tr!("收起封面","Hide cover"),
+            Self::Album => crate::tr!("跟随封面","Match cover"),
+            Self::Black => crate::tr!("黑","Black"),
+            Self::White => crate::tr!("白","White"),
             Self::Startup => crate::tr!("开机启动","At startup"),
             Self::About => crate::tr!("关于","About"),
             Self::Settings => crate::tr!("设置","Settings"),
@@ -196,8 +206,9 @@ impl Action {
     fn selected(self, o: MenuOptions) -> Option<bool> {
         Some(match self {
             Self::Lock => o.locked,
-            Self::Highlight => o.highlight,
-            Self::Color => o.color,
+            Self::Album => o.color == 0,
+            Self::Black => o.color == 1,
+            Self::White => o.color == 2,
             Self::Startup => o.startup == AutostartState::On,
             _ => return None,
         })
@@ -206,12 +217,18 @@ impl Action {
 
 fn card_at(origin: Pos2, n: usize) -> Rect {
     // One list. Gaps stay above zero because touching rectangles intersect.
-    let (top, height) = match n {
-        0 => (12., 44.),
-        1 => (64., 31.),
-        _ => (97. + (n - 2) as f32 * 28., 27.),
+    let full = SIZE.x - 24.;
+    let (left, top, width, height) = match n {
+        0 => (0., 12., full, 44.),
+        1 => (0., 64., full, 31.),
+        2 => (0., 97., full, 27.),
+        // Three segments share one row. The first carries the longest label.
+        3 => (0., 125., 122., 27.),
+        4 => (124., 125., 88., 27.),
+        5 => (214., 125., 88., 27.),
+        _ => (0., 97. + (n - 4) as f32 * 28., full, 27.),
     };
-    Rect::from_min_size(origin + vec2(12., top), vec2(SIZE.x - 24., height))
+    Rect::from_min_size(origin + vec2(12. + left, top), vec2(width, height))
 }
 
 fn keyboard(ui: &Ui) {
@@ -228,11 +245,13 @@ fn keyboard(ui: &Ui) {
 fn draw(ui: &mut Ui, o: MenuOptions) -> Option<Action> {
     let (panel, _) = ui.allocate_exact_size(SIZE, egui::Sense::hover());
     keyboard(ui);
-    let hits: [egui::Response; 8] = std::array::from_fn(|n| {
+    let hits: [egui::Response; 10] = std::array::from_fn(|n| {
         let a = Action::ALL[n];
         let hit = ui.interact(card_at(panel.min,n), ui.id().with(a), egui::Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         hit.widget_info(|| match a.selected(o) {
+            Some(v) if matches!(a, Action::Album | Action::Black | Action::White) =>
+                egui::WidgetInfo::selected(egui::WidgetType::RadioButton,true,v,a.title(o)),
             Some(v) => egui::WidgetInfo::selected(egui::WidgetType::Checkbox,true,v,a.title(o)),
             None => egui::WidgetInfo::labeled(egui::WidgetType::Button,true,a.title(o)),
         });
@@ -252,6 +271,15 @@ fn draw(ui: &mut Ui, o: MenuOptions) -> Option<Action> {
         let r = card_at(panel.min,n);
         let hit = &hits[n];
         let lit = active == Some(n);
+        if matches!(a, Action::Album | Action::Black | Action::White) {
+            if a == Action::Album {
+                // One quiet track holds the three segments together.
+                let track = r.union(card_at(panel.min,n+2)).shrink2(vec2(0.,1.));
+                p.rect_filled(track,9_f32,c(0x212224,0xE3E4E5));
+            }
+            segment(p,r,a,hit,lit,o);
+            continue;
+        }
         if lit {
             let fill = if hit.is_pointer_button_down_on() {c(0xDDDFE2,0x2C2E32)}
                 else {c(0xF5F6F7,0x111214)};
@@ -262,8 +290,9 @@ fn draw(ui: &mut Ui, o: MenuOptions) -> Option<Action> {
         if hit.has_focus() && !lit {
             p.rect_stroke(r,10_f32,Stroke::new(2_f32,o.accent),StrokeKind::Inside);
         }
-        // Hairlines separate appearance, startup and app actions, and Quit.
-        if matches!(a, Action::Startup | Action::About | Action::Quit)
+        // The segment track already closes the appearance group. Hairlines
+        // separate startup, app actions, and Quit.
+        if matches!(a, Action::About | Action::Quit)
             && !lit && active != Some(n-1) {
             p.hline(r.left()+38.0..=r.right()-12.0,r.top()-0.5,Stroke::new(1_f32,line));
         }
@@ -272,10 +301,11 @@ fn draw(ui: &mut Ui, o: MenuOptions) -> Option<Action> {
         let dark = o.dark != lit;
         let ink = rgb(if dark {0xF5F6F7} else {0x111214});
         let dim = rgb(if dark {0xA4A8AE} else {0x5A5F66});
-        let teal = if lit {accent(dark)} else {o.accent};
+        let strong = if lit {accent(dark)} else {o.accent};
         let on = a.selected(o) == Some(true);
-        let mark = if on {teal} else if lit || a == Action::Multiline {ink} else {dim};
-        icon(p,r.left_center()+vec2(19.,0.),a,mark,o.locked);
+        let mark = if on {strong} else if lit || a == Action::Multiline {ink} else {dim};
+        let state = if a == Action::Cover {o.cover_hidden} else {o.locked};
+        icon(p,r.left_center()+vec2(19.,0.),a,mark,state);
         p.text(r.left_center()+vec2(38.,0.),Align2::LEFT_CENTER,a.title(o),theme::font(13.,W::Regular),ink);
 
         let note: String = match a {
@@ -288,7 +318,7 @@ fn draw(ui: &mut Ui, o: MenuOptions) -> Option<Action> {
         if !note.is_empty() {
             p.text(r.right_center()-vec2(12.,0.),Align2::RIGHT_CENTER,note,theme::font(12.,W::Regular),dim);
         } else if on {
-            tick(p,r.right_center()-vec2(18.,0.),teal);
+            tick(p,r.right_center()-vec2(18.,0.),strong);
         }
     }
     hits.iter().position(|h| h.clicked()).map(|n| Action::ALL[n])
@@ -298,8 +328,40 @@ fn draw(ui: &mut Ui, o: MenuOptions) -> Option<Action> {
 pub(crate) fn preview(ui: &mut Ui, dark: bool, locked:bool, multiline:bool) {
     let _ = draw(ui, MenuOptions {
         dark, accent: accent(dark), multiline,
-        locked, highlight: true, color: false, startup: AutostartState::On,
+        locked, cover_hidden: false, color: 0, startup: AutostartState::On,
     });
+}
+
+// One choice of the background color. The outline marks the current choice,
+// so it never depends on a fill color alone and survives hover and focus.
+fn segment(p: &Painter, r: Rect, a: Action, hit: &egui::Response, lit: bool, o: MenuOptions) {
+    let c = |dark, light| rgb(if o.dark {dark} else {light});
+    let thumb = r.shrink2(vec2(2.,3.));
+    let on = a.selected(o) == Some(true);
+    let dark = o.dark != lit;
+    if lit {
+        let fill = if hit.is_pointer_button_down_on() {c(0xDDDFE2,0x2C2E32)}
+            else {c(0xF5F6F7,0x111214)};
+        p.rect_filled(thumb,7_f32,fill);
+    } else if on {
+        p.rect_filled(thumb,7_f32,c(0x3A3C40,0xFFFFFF));
+    }
+    if hit.has_focus() && !lit {
+        p.rect_stroke(thumb,7_f32,Stroke::new(2_f32,o.accent),StrokeKind::Inside);
+    } else if on {
+        let (edge,radius) = if lit {(thumb.shrink(2.),5_f32)} else {(thumb,7_f32)};
+        p.rect_stroke(edge,radius,Stroke::new(1_f32,accent(dark)),StrokeKind::Inside);
+    }
+
+    let ink = rgb(if dark {0xF5F6F7} else {0x111214});
+    let dim = rgb(if dark {0xA4A8AE} else {0x5A5F66});
+    let color = if on || lit {ink} else {dim};
+    // Swatch and label are centered as one unit.
+    let label = p.layout_no_wrap(a.title(o).to_owned(),theme::font(13.,W::Regular),color);
+    let size = label.size();
+    let left = r.center().x - (size.x + 16.) * 0.5;
+    icon(p,pos2(left+5.,r.center().y),a,color,false);
+    p.galley(pos2(left+16.,r.center().y-size.y*0.5),label,color);
 }
 
 fn tick(p: &Painter, at: Pos2, color: Color32) {
@@ -309,7 +371,8 @@ fn tick(p: &Painter, at: Pos2, color: Color32) {
 }
 
 // One family: a 20-point grid, 1.5-point strokes, round ends, a single color.
-fn icon(p: &Painter, center: Pos2, a: Action, ink: Color32, locked: bool) {
+// `state` is locked for Lock and hidden for Cover. Segments use small swatches.
+fn icon(p: &Painter, center: Pos2, a: Action, ink: Color32, state: bool) {
     let stroke = Stroke::new(1.5_f32,ink);
     let xy = |x: f32,y: f32| center+vec2(x,y);
     let path = |pts: &[(f32,f32)]| {
@@ -327,25 +390,31 @@ fn icon(p: &Painter, center: Pos2, a: Action, ink: Color32, locked: bool) {
     match a {
         Action::Lock => {
             // The open shackle keeps its left leg in the body and lifts the right one.
-            let lift: f32 = if locked {0.0} else {-1.6};
+            let lift: f32 = if state {0.0} else {-1.6};
             let mut shackle = vec![(-3.4,-1.)];
             shackle.extend(arc(0.,-3.4+lift,3.4,-half,half));
-            shackle.push((3.4,if locked {-1.} else {-4.2}));
+            shackle.push((3.4,if state {-1.} else {-4.2}));
             path(&shackle);
             p.rect_stroke(Rect::from_min_max(xy(-5.6,-1.),xy(5.6,7.)),2.5_f32,stroke,StrokeKind::Middle);
             p.circle_filled(xy(0.,3.),1.1,ink);
         }
-        Action::Highlight => {
-            path(&[(-5.,3.5),(0.,-7.5),(5.,3.5)]);
-            path(&[(-3.2,-0.4),(3.2,-0.4)]);
-            path(&[(-6.5,7.2),(1.5,7.2)]);
-            p.circle_filled(xy(6.,7.2),1.1,ink);
+        Action::Cover => {
+            // The picture shows the action: a whole cover, or a struck one.
+            p.rect_stroke(Rect::from_center_size(center,vec2(13.,13.)),3_f32,stroke,StrokeKind::Middle);
+            if state {
+                p.circle_stroke(center,2.4,stroke);
+            } else {
+                path(&[(-7.5,-7.5),(7.5,7.5)]);
+            }
         }
-        Action::Color => {
-            let mut drop = vec![(0.,-8.)];
-            drop.extend(arc(0.,2.,5.5,0.99,std::f32::consts::TAU-0.99));
-            p.add(egui::Shape::closed_line(drop.into_iter().map(|(x,y)|xy(x,y)).collect(),stroke));
-            path(&arc(0.,2.,2.6,3.4,4.6));
+        Action::Album => {
+            p.rect_stroke(Rect::from_center_size(center,vec2(9.,9.)),2.5_f32,Stroke::new(1.2_f32,ink),StrokeKind::Middle);
+            p.circle_filled(center,1.5,ink);
+        }
+        Action::Black | Action::White => {
+            let fill = rgb(if a == Action::Black {0x0B0C0E} else {0xFFFFFF});
+            p.circle_filled(center,4.5,fill);
+            p.circle_stroke(center,4.5,Stroke::new(1_f32,ink));
         }
         Action::Startup => {
             path(&arc(0.,0.7,6.6,0.64,std::f32::consts::TAU-0.64));
@@ -410,7 +479,7 @@ mod tests {
             let r = card_at(Pos2::ZERO,n);
             assert!(bounds.contains_rect(r));
             for m in 0..n {assert!(!r.intersects(card_at(Pos2::ZERO,m)));}
-            assert_eq!(a.dismiss(),matches!(n,5..=7));
+            assert_eq!(a.dismiss(),matches!(n,7..=9));
             if matches!(a, Action::Lock | Action::Multiline) {
                 assert_eq!(r.width(),bounds.width());
                 assert!(r.contains(pos2(244.,if a==Action::Lock {86.}else{34.})));

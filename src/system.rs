@@ -731,60 +731,6 @@ pub(crate) fn is_browser_process(name: &str) -> bool {
     .iter()
     .any(|browser| name.eq_ignore_ascii_case(browser))
 }
-pub(crate) fn avoidance_windows() -> std::result::Result<Vec<crate::avoidance::Candidate>, String> {
-    use windows::Win32::Foundation::{BOOL, LPARAM};
-    unsafe extern "system" fn visit(hwnd: HWND, param: LPARAM) -> BOOL {
-        if !IsWindowVisible(hwnd).as_bool()
-            || GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0 != 0
-        {
-            return BOOL(1);
-        }
-        let mut cloaked = 0u32;
-        let _ = windows::Win32::Graphics::Dwm::DwmGetWindowAttribute(
-            hwnd,
-            windows::Win32::Graphics::Dwm::DWMWA_CLOAKED,
-            (&mut cloaked as *mut u32).cast(),
-            4,
-        );
-        if cloaked != 0 {
-            return BOOL(1);
-        }
-        let mut title = [0u16; 1024];
-        let len = GetWindowTextW(hwnd, &mut title);
-        if len == 0 || is_shell_surface(hwnd) {
-            return BOOL(1);
-        }
-        let mut pid = 0;
-        GetWindowThreadProcessId(hwnd, Some(&mut pid));
-        if pid == GetCurrentProcessId() {
-            return BOOL(1);
-        }
-        let Some(path) = process_image_path(pid) else {
-            return BOOL(1);
-        };
-        let items = &mut *(param.0 as *mut Vec<crate::avoidance::Candidate>);
-        if items.iter().any(|a| crate::avoidance::same_app(&a.path, &path)) {
-            return BOOL(1);
-        }
-        let filename = std::path::Path::new(&path)
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("");
-        let name =
-            executable_description(&path).unwrap_or_else(|| filename.trim_end_matches(".exe").to_string());
-        items.push(crate::avoidance::Candidate {
-            path,
-            name,
-            title: String::from_utf16_lossy(&title[..len as usize]),
-        });
-        BOOL(1)
-    }
-    let mut items: Vec<crate::avoidance::Candidate> = Vec::new();
-    unsafe { EnumWindows(Some(visit), LPARAM(&mut items as *mut _ as isize)) }
-        .map_err(|_| "无法读取应用列表，请刷新重试".to_string())?;
-    items.sort_by_key(|a| a.name.to_lowercase());
-    Ok(items)
-}
 
 pub(crate) fn is_meeting_window(hwnd: HWND) -> bool {
     unsafe {

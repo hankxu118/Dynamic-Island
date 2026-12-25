@@ -64,8 +64,12 @@ pub fn startup(stage:&str) {
 /// 记录实际使用的图形设备，避免把电脑里的显卡列表误当作当前渲染设备。
 pub fn graphics(cc:&eframe::CreationContext<'_>) {
     use eframe::glow::HasContext;
-    let details=if let Some(gl)=&cc.gl {unsafe{format!("厂商：{}\n渲染器：{}\nOpenGL：{}\n",
-        gl.get_parameter_string(eframe::glow::VENDOR),gl.get_parameter_string(eframe::glow::RENDERER),gl.get_parameter_string(eframe::glow::VERSION))}}
+    let details=if let Some(gl)=&cc.gl {unsafe{
+        let vendor=gl.get_parameter_string(eframe::glow::VENDOR);
+        #[cfg(windows)]
+        crate::display_recovery::arm(&vendor);
+        format!("厂商：{}\n渲染器：{}\nOpenGL：{}\n",
+        vendor,gl.get_parameter_string(eframe::glow::RENDERER),gl.get_parameter_string(eframe::glow::VERSION))}}
     else if let Some(state)=&cc.wgpu_render_state {
         let info=state.adapter.get_info();format!("渲染器：{}\n图形后端：{:?}\n设备类型：{:?}\n",info.name,info.backend,info.device_type)
     }else{return;};
@@ -81,7 +85,10 @@ fn diagnostics_dir() -> PathBuf { daozai::model::config_dir().join("diagnostics"
 
 /// 自动重启的频率限制：本次至少运行 30 秒（避免启动即崩的死循环），且一小时内最多 3 次。
 fn restart_allowed(history: &str, now: u64, uptime: std::time::Duration) -> bool {
-    if uptime < std::time::Duration::from_secs(30) { return false; }
+    uptime >= std::time::Duration::from_secs(30) && within_quota(history,now)
+}
+
+fn within_quota(history:&str,now:u64)->bool {
     let recent = history.lines().filter_map(|line| line.split_whitespace().next()?.parse::<u64>().ok())
         .filter(|at| now.saturating_sub(*at) < 3600).count();
     recent < 3
@@ -108,9 +115,21 @@ fn relaunch_after_failure(reason: &str) -> bool {
 }
 
 fn restart_and_record(directory: &Path, reason: &str, now: u64, uptime: std::time::Duration, spawn: impl FnOnce() -> bool) -> bool {
+    record_attempt(directory,reason,now,uptime,spawn,|history|restart_allowed(history,now,uptime))
+}
+
+/// Only called by the waiting process after an OS-confirmed unplug. Allow
+/// switching screens just after launch but share the existing hourly quota.
+#[cfg(windows)]
+pub(super) fn recover_display(uptime:std::time::Duration) {
+    let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+    record_attempt(&diagnostics_dir(), "检测到显卡断开", now, uptime, spawn_replacement, |history| within_quota(history,now));
+}
+
+fn record_attempt(directory:&Path,reason:&str,now:u64,uptime:std::time::Duration,spawn:impl FnOnce()->bool,allowed:impl FnOnce(&str)->bool)->bool {
     let path = directory.join("auto-restart.log");
     let history = std::fs::read_to_string(&path).unwrap_or_default();
-    if !restart_allowed(&history, now, uptime) { return false; }
+    if !allowed(&history) { return false; }
     // 只保留最近 20 条，避免常驻程序无限累积。
     let mut lines: Vec<&str> = history.lines().collect();
     if lines.len() > 19 { lines.drain(..lines.len() - 19); }
@@ -376,6 +395,21 @@ mod tests {
         assert!(failed.contains("自动重启失败") && !failed.contains("已自动重启"));
         assert!(attempt(true));
         assert!(std::fs::read_to_string(&log).unwrap().lines().last().unwrap().contains("已自动重启"));
+        std::fs::remove_file(log).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn confirmed_display_loss_shares_the_restart_limit_even_at_startup() {
+        let dir=directory("gpu-disconnect");
+        let attempt=|now|record_attempt(&dir,"检测到显卡断开",now,std::time::Duration::from_secs(4),
+            ||true,|history|within_quota(history,now));
+        assert!(attempt(9000) && attempt(9500) && attempt(9900));
+        assert!(!attempt(10000));
+        assert!(!restart_and_record(&dir,"异常",10000,std::time::Duration::from_secs(600),||panic!("over quota")));
+        assert!(attempt(13000));
+        let log=dir.join("auto-restart.log");
+        assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(),4);
         std::fs::remove_file(log).unwrap();
         std::fs::remove_dir(dir).unwrap();
     }

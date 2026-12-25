@@ -1,12 +1,10 @@
 use crate::model::Settings;
 use eframe::egui::{self, Color32, Rect, Vec2};
-use std::sync::mpsc::{self, Receiver};
 
 #[derive(Clone, Debug)]
 pub(crate) struct Candidate {
     pub path: String,
     pub name: String,
-    pub title: String,
 }
 
 fn jianying_install_root(path: &str) -> Option<&str> {
@@ -41,160 +39,179 @@ pub(crate) fn contains_app(apps: &[(String, String)], path: &str) -> bool {
 #[derive(Default)]
 pub(crate) struct Picker {
     pub(crate) open: bool,
-    pub(crate) entries: Vec<Candidate>,
-    query: String,
-    selected: Option<String>,
-    rx: Option<Receiver<Result<Vec<Candidate>, String>>>,
+    selected: Option<Candidate>,
     error: String,
     icons: crate::icons::Cache,
 }
+
 impl Picker {
     pub(crate) fn show(&mut self, ctx: &egui::Context) {
         self.open = true;
-        self.query.clear();
-        self.entries.clear();
-        if !cfg!(test) {
-            self.refresh(ctx);
-        }
-    }
-    fn refresh(&mut self, ctx: &egui::Context) {
-        if self.rx.is_some() {
-            return;
-        }
-        let (tx, rx) = mpsc::channel();
-        self.rx = Some(rx);
-        self.error.clear();
         self.selected = None;
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            #[cfg(windows)]
-            let result = crate::system::avoidance_windows();
-            #[cfg(not(windows))]
-            let result =
-                Err(crate::tr!("应用选择仅支持 Windows", "App selection is available on Windows").into());
-            let _ = tx.send(result);
-            ctx.request_repaint();
-        });
+        self.error.clear();
+        ctx.request_repaint();
     }
-    fn icon(&mut self, ui: &egui::Ui, rect: Rect, path: &str, name: &str) {
-        if let Some(texture) = self
-            .icons
-            .get(ui.ctx(), std::path::Path::new(path))
-            .and_then(|p| p.image)
-        {
+
+    fn row(
+        ui: &mut egui::Ui,
+        name: &str,
+        icon: Option<egui::TextureId>,
+        status: &str,
+        manual: bool,
+    ) {
+        let (rect, _) =
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), 48.0), egui::Sense::hover());
+        let bg = crate::settings_theme::color(
+            ui.ctx(),
+            Color32::from_rgb(47, 47, 51),
+            Color32::from_rgb(245, 246, 248),
+        );
+        let accent = crate::settings_theme::color(
+            ui.ctx(),
+            Color32::from_rgb(100, 177, 255),
+            Color32::from_rgb(0, 95, 196),
+        );
+        ui.painter().rect_filled(
+            rect,
+            9.,
+            if manual {
+                accent.gamma_multiply(0.10)
+            } else {
+                bg
+            },
+        );
+        let image = Rect::from_center_size(
+            egui::pos2(rect.left() + 25., rect.center().y),
+            Vec2::splat(28.),
+        );
+        if let Some(texture) = icon {
             ui.painter().image(
-                texture.id(),
-                rect,
-                Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+                texture,
+                image,
+                Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
                 Color32::WHITE,
             );
         } else {
             ui.painter()
-                .rect_filled(rect, 7.0, ui.visuals().widgets.inactive.bg_fill);
+                .rect_filled(image, 7., accent.gamma_multiply(0.14));
             ui.painter().text(
-                rect.center(),
+                image.center(),
                 egui::Align2::CENTER_CENTER,
-                name.chars().next().unwrap_or('▦'),
-                crate::theme::font(17.0, crate::theme::W::Semibold),
-                ui.visuals().text_color(),
+                name.chars().next().unwrap_or('♪'),
+                crate::theme::font(14., crate::theme::W::Semibold),
+                accent,
             );
         }
+        let c = crate::paint::Card::new(ui, rect.min, rect);
+        use crate::{paint::H, theme::W};
+        let width = (rect.width() - 196.).max(70.);
+        c.centered_text(
+            50.,
+            24.,
+            &c.fit(name, 13., W::Semibold, width),
+            13.,
+            W::Semibold,
+            ui.visuals().text_color(),
+            H::Left,
+        );
+        let x = rect.width() - 13.;
+        let ink = if manual {
+            accent
+        } else {
+            crate::settings_theme::color(ui.ctx(), Color32::from_gray(190), Color32::from_gray(94))
+        };
+        c.centered_text(x, 24., status, 11.5, W::Regular, ink, H::Right);
     }
+
     pub(crate) fn dialog_for(
         &mut self,
         ctx: &egui::Context,
         settings: &mut Settings,
         music: Option<&mut crate::music_launcher::Launcher>,
     ) {
-        if !self.open {
+        if !self.open || !settings.player.enabled {
             return;
         }
-        let Some(launcher) = music else {
-            return;
-        };
-        let reason = |app: &Candidate, settings: &Settings| launcher.reason(settings, &app.path);
-        let mut chosen = None;
-        let mut browse = false;
-        if let Some(rx) = &self.rx {
-            match rx.try_recv() {
-                Ok(result) => {
-                    self.rx = None;
-                    match result {
-                        Ok(entries) => self.entries = entries,
-                        Err(error) => self.error = error,
-                    }
-                }
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    self.rx = None;
-                    self.error = crate::tr!(
-                        "无法读取应用列表，请刷新重试",
-                        "Could not read the app list. Refresh to try again."
-                    )
-                    .into();
-                }
-                _ => {}
-            }
-        }
+        let Some(launcher) = music else { return };
+        // Same async cache as Playback Sources and the empty island. Never copy
+        // auto-discovered paths into the user's manual overrides.
+        let _ = launcher.detected_names(ctx);
+        let loading = launcher.detecting();
         let mut close = false;
+        let mut browse = false;
+        let mut add = false;
+        let mut refresh = false;
+        let reason = self
+            .selected
+            .as_ref()
+            .and_then(|app| launcher.reason(settings, &app.path));
         let response=egui::Modal::new(egui::Id::new("music-picker"))
-            .frame(crate::extras::settings_modal_frame(ctx)).backdrop_color(Color32::from_black_alpha(110)).show(ctx,|ui|{
+            .frame(crate::extras::settings_modal_frame(ctx))
+            .backdrop_color(Color32::from_black_alpha(110))
+            .show(ctx,|ui|{
             ui.visuals_mut().override_text_color=Some(crate::settings_theme::color(ctx,Color32::from_gray(235),Color32::from_gray(30)));
-            ui.set_width(410.0);
-            let title=crate::tr!("添加音乐应用", "Add a music app");
-            if crate::extras::settings_modal_title(ui,title){close=true;}
-let hint=
-                    crate::tr!("选择运行中的播放器，或点「浏览本机」选择 .exe 或无参数快捷方式。同一播放器优先使用手动选择的路径。","Choose a running player, its .exe or a shortcut without arguments. Your selection takes priority over automatic detection.")
-;
-                crate::extras::settings_hint(ui,hint);
-            ui.add_space(12.0);
-            ui.add(egui::TextEdit::singleline(&mut self.query).hint_text(crate::tr!("搜索应用或窗口标题", "Search apps or window titles")).desired_width(f32::INFINITY));
-            ui.add_space(8.0);
-            if !self.error.is_empty(){ui.colored_label(ui.visuals().error_fg_color,&self.error);}
-            if self.rx.is_some(){ui.horizontal(|ui|{ui.spinner();ui.label(crate::tr!("正在读取应用…", "Loading apps…"));});}
-            let query=self.query.trim().to_lowercase();
-            let entries:Vec<_>=self.entries.iter().filter(|a|a.name.to_lowercase().contains(&query)||a.title.to_lowercase().contains(&query)).cloned().collect();
-            let reserve=295.0+if self.error.is_empty(){0.0}else{35.0};
-            egui::ScrollArea::vertical().id_salt("music-apps").max_height((ctx.screen_rect().height()-reserve).clamp(85.0,285.0)).show(ui,|ui|{
-                if entries.is_empty() && self.rx.is_none(){ui.label(crate::tr!("未找到匹配的应用，请先打开应用后刷新。", "No matches. Open the app, then refresh."));}
-                for app in &entries {
-                    let reason=reason(app,settings);
-                    let (rect,response)=ui.allocate_exact_size(egui::vec2(ui.available_width(),58.0),egui::Sense::click());
-                    if self.selected.as_ref().is_some_and(|p|same_app(p,&app.path)) {
-                        ui.painter().rect_filled(rect,7.0,ui.visuals().selection.bg_fill);
-                    }else if reason.is_none() && response.hovered(){ui.painter().rect_filled(rect,7.0,ui.visuals().widgets.hovered.bg_fill);}
-                    self.icon(ui,Rect::from_min_size(rect.min+egui::vec2(8.0,13.0),Vec2::splat(32.0)),&app.path,&app.name);
-                    let c=crate::paint::Card::new(ui,rect.min,rect);
-                    let ink=if reason.is_some(){ui.visuals().weak_text_color()}else{ui.visuals().text_color()};
-                    let width=(rect.width()-56.0-if reason.is_some(){112.0}else{0.0}).max(40.0);
-                    c.centered_text(50.0,19.0,&c.fit(&app.name,13.0,crate::theme::W::Regular,width),13.0,crate::theme::W::Regular,ink,crate::paint::H::Left);
-                    c.centered_text(50.0,39.0,&c.fit(&app.title,11.0,crate::theme::W::Regular,width),11.0,crate::theme::W::Regular,ui.visuals().weak_text_color(),crate::paint::H::Left);
-                    if let Some(reason)=reason{c.centered_text(rect.width()-8.0,29.0,reason,10.5,crate::theme::W::Regular,ui.visuals().weak_text_color(),crate::paint::H::Right);}
-                    if response.clicked() && reason.is_none(){self.selected=Some(app.path.clone());self.error.clear();}
-                    response.on_hover_text(format!("{}\n{}",app.title,app.path));
+            ui.set_width(410.);
+            if crate::extras::settings_modal_title(ui,crate::tr!("添加音乐应用","Add a music app")) {close=true}
+            crate::extras::settings_hint(ui,crate::tr!(
+                "已识别的播放器可直接使用。如需补充或更换路径，请选择本机 .exe 或无参数快捷方式。",
+                "Detected players are ready to use. To add a player or override its location, choose a local .exe or a shortcut without arguments."));
+            ui.add_space(11.);
+            ui.horizontal(|ui|{
+                ui.strong(crate::tr!("本机播放器","Players on this PC"));
+                if loading {ui.add(egui::Spinner::new().size(13.));}
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
+                    if ui.add_enabled(!loading,egui::Button::new(crate::tr!("刷新列表","Refresh")).frame(false)).clicked(){refresh=true;}
+                });
+            });
+            ui.add_space(4.);
+            let reserve=if self.error.is_empty(){226.}else{265.};
+            egui::ScrollArea::vertical().id_salt("music-apps").max_height((ctx.screen_rect().height()-reserve).clamp(95.,262.)).show(ui,|ui|{
+                ui.spacing_mut().item_spacing.y=5.;
+                if let Some(app)=&self.selected {
+                    let icon=self.icons.get(ctx,std::path::Path::new(&app.path)).and_then(|i|i.image).map(|i|i.id());
+                    Self::row(ui,&app.name,icon,reason.unwrap_or(crate::tr!("待添加","Ready to add")),true);
+                }
+                let mut any=false;
+                for (index,icon) in launcher.detected_rows() {
+                    any=true;
+                    let name=crate::music_launcher::PLAYERS[index];
+                    let status=if launcher.manual_override(settings,index) {
+                        crate::tr!("手动路径优先","Manual path preferred")
+                    }else{crate::tr!("已自动识别","Detected")};
+                    Self::row(ui,name,icon,status,false);
+                }
+                if !any && self.selected.is_none() {
+                    ui.add_space(8.);
+                    crate::extras::settings_hint(ui,if loading{
+                        crate::tr!("正在识别播放器…","Looking for players…")
+                    }else{
+                        crate::tr!("未识别到播放器。可浏览本机添加，或打开播放器后刷新。","No players detected. Browse to add one or open a player and refresh.")
+                    });
+                    ui.add_space(8.);
                 }
             });
-            ui.add_space(10.0);
+            if !self.error.is_empty(){ui.colored_label(ui.visuals().error_fg_color,&self.error);}
+            ui.add_space(14.);
             ui.horizontal(|ui|{
-                    if ui.add_enabled(self.rx.is_none(),egui::Button::new(crate::tr!("浏览本机…", "Browse…"))).clicked(){browse=true;}
-                if ui.add_enabled(self.rx.is_none(),egui::Button::new(crate::tr!("刷新列表", "Refresh"))).clicked(){self.refresh(ctx);}
-            });
-            ui.add_space(12.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
-                let selected=entries.iter().find(|a|self.selected.as_ref().is_some_and(|p|same_app(p,&a.path)) && reason(a,settings).is_none());
-                if ui.add_enabled(selected.is_some(),egui::Button::new(crate::tr!("添加", "Add")).min_size(egui::vec2(72.0,30.0))).clicked(){
-                    let app=selected.unwrap();
-chosen=Some(app.clone());}
-                if ui.add_sized([72.0,30.0],egui::Button::new(crate::tr!("取消", "Cancel"))).clicked(){close=true;}
+                if ui.add_sized([110.,30.],egui::Button::new(crate::tr!("浏览本机…","Browse…")).corner_radius(7.)).clicked(){browse=true;}
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
+                    let ready=self.selected.is_some()&&reason.is_none();
+                    let action=if ready{crate::tr!("添加","Add")}else{crate::tr!("完成","Done")};
+                    let primary=egui::Button::new(egui::RichText::new(action).color(Color32::WHITE)).fill(Color32::from_rgb(0,104,210)).corner_radius(7.);
+                    if ui.add_sized([82.,30.],primary).clicked(){if ready{add=true;}else{close=true;}}
+                    if ready && ui.add_sized([72.,30.],egui::Button::new(crate::tr!("取消","Cancel")).corner_radius(7.)).clicked(){close=true;}
+                });
             });
         });
+        if refresh {
+            launcher.refresh_players(ctx);
+            ctx.request_repaint();
+        }
         if browse {
             match crate::music_launcher::browse() {
                 Ok(Some(app)) => {
-                    self.query = app.name.clone();
-                    self.selected = Some(app.path.clone());
-                    self.error = launcher.reason(settings, &app.path).unwrap_or_default().into();
-                    self.entries.retain(|old| !same_app(&old.path, &app.path));
-                    self.entries.insert(0, app);
+                    self.error.clear();
+                    self.selected = Some(app);
                     ctx.request_repaint();
                 }
                 Ok(None) => {}
@@ -204,14 +221,17 @@ chosen=Some(app.clone());}
                 }
             }
         }
-        if let Some(app) = chosen {
-            match launcher.add(settings, app) {
-                Ok(()) => close = true,
-                Err(error) => self.error = error.into(),
+        if add {
+            if let Some(app) = self.selected.clone() {
+                match launcher.add(settings, app) {
+                    Ok(()) => close = true,
+                    Err(error) => self.error = error.into(),
+                }
             }
         }
         if close || response.should_close() {
             self.open = false;
+            self.selected = None;
         }
     }
 }

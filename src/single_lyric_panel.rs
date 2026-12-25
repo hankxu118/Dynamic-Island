@@ -2,8 +2,7 @@
 use super::*;
 pub(super) const WIDTH:f32=512.0;
 pub(super) const HEIGHT:f32=186.0;
-const X:f32=202.0;
-const LENGTH:f32=294.0;
+
 
 // The 8 point inset keeps the 16 point album corners concentric with the 24 point shell.
 const INSET:f32=8.0;
@@ -40,7 +39,10 @@ impl App {
         let tw=c.text_w(&title,15.0,W::Semibold).min(146.0);
         let title_y=if artist.is_empty(){155.0}else{138.0};
         if let Some((image,texture))=&self.music_artwork {
-            let (texture,uv)=cover_texture::sized(ctx,image,texture,EDGE*c.s,true);
+            // A drag changes the drawn rectangle every frame. Reuse one
+            // high-resolution sample until release instead of filtering at every step.
+            let points=if self.card_resize.is_some(){EDGE*2.}else{EDGE*c.s};
+            let (texture,uv)=cover_texture::sized(ctx,image,texture,points,true);
             c.painter.add(egui::epaint::RectShape::filled(square,corners,Color32::WHITE).with_texture(texture,uv));
         } else {
             c.painter.rect_filled(square,corners,Color32::from_rgb(41,42,64));
@@ -56,49 +58,55 @@ impl App {
         crate::skin_paint::tone_since(ctx,c.painter.layer_id(),mark,|color,_|color);
     }
 
-    fn waveform(&self,c:&Card) {
-        // Decorative, driven by the playback clock. No audio capture.
+    fn waveform(&self,c:&Card,left:f32,fraction:f32) {
+        if fraction<=0.001 {return;}
+        let c=c.faded(fraction).clipped(left-1.,0.,1.+92.*fraction,44.);
+        // Fixed bars mirror around the same horizontal axis, even during attacks.
         let lively=self.media.playing && motion::enabled(c.ui.ctx());
-        let tick=if lively {self.lyric_position()*4.7}else{0.0};
         for i in 0..23 {
             let f=i as f32;
-            let fade=(1.0-((f-10.0)/13.0).abs()).max(0.18);
-            let amplitude=if lively {((tick+f*0.86).sin()*0.42+(tick*1.5-f*2.16).cos()*0.58).abs()}else{0.07};
-            let h=2.5+fade*(2.0+10.0*amplitude);
-            c.fill(X+f*4.0,33.5-h*0.5,1.7,h,0.85,Color32::from_white_alpha((85.0+130.0*fade) as u8));
+            let fade=(1.0-((f-11.0)/13.0).abs()).max(0.18);
+            let amplitude=if lively {self.music_signal.bar(i,23)}else{0.};
+            let h=2.0+12.0*amplitude;
+            c.fill(left+f*4.0,(if self.settings.player.hide_cover{28.}else{33.5})-h*0.5,1.7,h,0.85,Color32::from_white_alpha((85.0+130.0*fade) as u8));
         }
     }
 
     // Both modes share the same sleeve, wave, timeline and controls. Keep all
     // three rows strictly inside the gap between the waveform and the scrubber.
-    fn context_lines(&mut self,c:&Card,active:Option<usize>,sync:bool,cmds:&mut Vec<Cmd>){
-        let Some(lyrics)=self.ly.lyrics.as_ref() else{return;};
+    // True when transport is between lines and the lyric area is available
+    // for the meter. Manual scrolling keeps the original rows and hit targets.
+    fn context_lines(&mut self,c:&Card,left:f32,length:f32,active:Option<usize>,sync:bool,cmds:&mut Vec<Cmd>)->bool {
+        let Some(lyrics)=self.ly.lyrics.as_ref() else{return false;};
         let ctx=c.ui.ctx();
-        let zone=c.clipped(X-1.,42.,LENGTH+2.,67.);
+        let zone=c.clipped(left-1.,42.,length+2.,67.);
         let key=egui::Id::new((&self.ly.key,&self.media.album,self.media.song_id,lyrics.lines.len(),sync));
         // Store one position per view. The track key invalidates a manual scroll on song change.
         let id=egui::Id::new("island-context-index");
         let slide=egui::Id::new("island-context-scroll");
         let limit=lyrics.lines.len().saturating_sub(1);
-        let mut anchor=ctx.data(|m|m.get_temp::<(egui::Id,(usize,f64))>(id))
-            .filter(|(song,_)|*song==key).map(|(_,position)|position).unwrap_or((1.min(limit),0.));
+        let mut anchor=ctx.data(|m|m.get_temp::<(egui::Id,(usize,f64,f32))>(id))
+            .filter(|(song,_)|*song==key).map(|(_,position)|position).unwrap_or((1.min(limit),0.,0.));
         let wheel=ctx.input(|input|if c.live && input.pointer.hover_pos().is_some_and(|p|zone.painter.clip_rect().contains(p)){
             input.raw_scroll_delta.y
         }else{0.});
         let mut manual=!sync || self.t<anchor.1;
         if !manual {anchor.0=active.unwrap_or_else(||lyrics.index_at(self.lyric_position()).unwrap_or(0));}
         if wheel.abs()>0.1 {
-            let steps=(-wheel/24.).round().clamp(-6.,6.);
-            let delta=if steps==0. {-wheel.signum()}else{steps};
-            anchor.0=anchor.0.saturating_add_signed(delta as isize).min(limit);
+            // Fractional precision-touchpad deltas must not advance a whole
+            // line each. Carry the remainder only within one wheel gesture.
+            if self.t>anchor.1-2.36 {anchor.2=0.;}
+            anchor.2+=(-wheel/24.).clamp(-6.,6.);
+            let steps=anchor.2.round();
+            anchor.2-=steps;
+            anchor.0=anchor.0.saturating_add_signed(steps as isize).min(limit);
             anchor.1=self.t+2.6;
             manual=true;
         }
         ctx.data_mut(|m|m.insert_temp(id,(key,anchor)));
         if sync && active.is_none() && !manual {
             ctx.data_mut(|m|m.remove::<motion::Scroll>(slide));
-            c.centered_text(X,76.,crate::tr!("间奏","Instrumental"),17.,W::Semibold,Color32::from_white_alpha(194),H::Left);
-            return;
+            return true;
         }
         let target=anchor.0.min(limit);
         let mut glide=ctx.data(|m|m.get_temp::<motion::Scroll>(slide))
@@ -114,7 +122,7 @@ impl App {
             let line=&lyrics.lines[index];
             let distance=index as f32-center;
             let d=distance.abs();
-            if d>=1.65 || line.text.trim().is_empty(){continue;}
+            if d>=1.65 || line.text.trim().is_empty() || (sync && line.interlude()){continue;}
             let y=76.+distance*22.;
             let focus=(1.-d).clamp(0.,1.);
             // Bounded half-point sizes keep successive line transitions from
@@ -123,53 +131,82 @@ impl App {
             let fade=1.-smoothstep(1.,1.56,d);
             let mut hover=false;
             if c.live && sync && self.media.duration>0. && d<=1.20 {
-                let hit=zone.hit(X,y-10.6,LENGTH,21.2,("neighbour-lyric",key,index)).on_hover_cursor(egui::CursorIcon::PointingHand);
+                let hit=zone.hit(left,y-10.6,length,21.2,("neighbour-lyric",&self.media.source,key,index,line.t.to_bits())).on_hover_cursor(egui::CursorIcon::PointingHand);
                 hover=hit.hovered();
                 if hit.clicked() || self.touch_tap.is_some_and(|p|hit.interact_rect.contains(p)) {
-                    seek=Some(line.t as f64+self.settings.lyric_delay_ms as f64/1000.);
+                    seek=Some(line.t);
                 }
             }
             if active==Some(index) && focus>0.01 {
-                self.sung_text(&zone.faded(0.60+0.40*focus),index,X,y,LENGTH,size,true);
+                self.sung_text(&zone.faded(0.60+0.40*focus),index,left,y,length,size,true);
             } else {
-                let w=if focus>0.3 {W::Semibold}else{W::Regular};
-                let text=zone.fit(&crate::rtl_text::display(&line.text),size,w,LENGTH);
-                let ink=if hover{0.91}else{0.60+0.40*focus};
-                zone.faded(fade).centered_text(X,y,&text,size,w,Color32::from_white_alpha((ink*255.) as u8),H::Left);
+                let w=self.lyric_weight();
+                let text=zone.fit(&crate::rtl_text::display(&line.text),size,w,length);
+                let base=self.lyric_rest_opacity(true);
+                let ink=if hover{0.89}else{base+(1.-base)*focus};
+                zone.faded(fade).centered_text(left,y,&text,size,w,Color32::from_white_alpha((ink*255.) as u8),H::Left);
             }
         }
         if let Some(at)=seek {
             ctx.data_mut(|m|m.remove::<(egui::Id,(usize,f64))>(id));
-            self.island_seek(at,cmds);
+            self.seek_lyric(at,cmds);
         }
+        false
     }
 
     pub(super) fn single_panel(&mut self,c:&Card,cmds:&mut Vec<Cmd>){
-        self.sleeve(c,cmds);
-        self.waveform(c);
+        let hidden=self.settings.player.hide_cover;
+        let left=if hidden {20.} else {202.};
+        let length=WIDTH-left-if hidden {20.}else{16.};
+        let meter=self.meter_fraction(c);
+        // Move the entire lyric canvas, including its hit targets, together.
+        let lyric_card=c.shifted(0.,if hidden {0.}else{-10.*(1.-meter)});
+        let gap=self.panel_words(&lyric_card,left,length,cmds);
+        if hidden {
+            // Retain the player shortcut even with the album tucked away.
+            let title_x=if gap {left}else{left+108.*meter};
+            let title=c.fit(&crate::rtl_text::display(&self.media.title),13.,W::Semibold,330.-title_x);
+            let tw=c.text_w(&title,13.,W::Semibold);
+            c.centered_text(title_x,28.,&title,13.,W::Semibold,theme::WHITE,H::Left);
+            self.player_title_hit(c,title_x,28.,tw,cmds);
+            if !self.media.artist.is_empty(){
+                let artist=c.fit(&crate::rtl_text::display(&self.media.artist),12.,W::Regular,(WIDTH-title_x-40.-tw).max(8.));
+                c.centered_text(title_x+12.+tw,28.,&artist,12.,W::Regular,theme::GRAY,H::Left);
+            }
+        } else {self.sleeve(c,cmds);}
+        if gap {
+            let width=(length*0.68).min(200.);
+            self.interlude_meter(c,left+(length-width)*0.5,if hidden{76.}else{65.},width,42.,meter);
+        }else{
+            self.waveform(c,left,meter);
+        }
+        self.panel_transport(c,left,length,hidden,cmds);
+    }
+
+    fn panel_words(&mut self,c:&Card,left:f32,length:f32,cmds:&mut Vec<Cmd>)->bool {
         let lyrics=self.ly.lyrics.as_ref().filter(|l|!l.lines.is_empty() && lyric_key_matches(&self.ly.key,&self.media));
         let sync=lyrics.is_some_and(|l|l.synced) && !self.music_lyrics_limited();
         let active=lyrics.filter(|_|sync).and_then(|l|l.index_at(self.lyric_position())
-            .and_then(|i|l.lines.get(i).filter(|line|!line.text.trim().is_empty()).map(|line|(i,line.t))));
+            .and_then(|i|l.lines.get(i).filter(|line|!line.interlude()).map(|line|(i,line.t))));
         if self.settings.player.multiline && lyrics.is_some() {
             motion::clear_single(c.ui.ctx());
-            self.context_lines(c,active.map(|(i,_)|i),sync,cmds);
+            return self.context_lines(c,left,length,active.map(|(i,_)|i),sync,cmds);
         }else if let Some((index,at))=active {
-            self.moving_caption(c,X,76.0,LENGTH,false,Some(index));
+            self.moving_caption(c,left,76.0,length,false,Some(index));
             if self.media.duration>0.0 && c.live {
-                let row=c.hit(X,56.0,LENGTH,40.0,("sung-line",&self.ly.key,index)).on_hover_cursor(egui::CursorIcon::PointingHand);
-                if row.clicked() || self.touch_tap.is_some_and(|p|row.interact_rect.contains(p)){self.island_seek(at as f64+self.settings.lyric_delay_ms as f64/1000.0,cmds);}
+                let row=c.hit(left,56.0,length,40.0,("sung-line",&self.media.source,&self.ly.key,&self.media.album,self.media.song_id,index,at.to_bits())).on_hover_cursor(egui::CursorIcon::PointingHand);
+                if row.clicked() || self.touch_tap.is_some_and(|p|row.interact_rect.contains(p)){self.seek_lyric(at,cmds);}
             }
         }else{
             motion::clear_single(c.ui.ctx());
-            let center=X+LENGTH*0.5;
+            let center=left+length*0.5;
             let label=if self.ly.loading {crate::tr!("正在查找歌词…","Finding lyrics…")}
-                else if sync {crate::tr!("间奏","Instrumental")}
+                else if sync {return true;}
                 else if lyrics.is_some() {crate::tr!("查看完整歌词","Show full lyrics")}
                 else {crate::tr!("暂无歌词","No lyrics")};
-            c.centered_text(X,87.0,label,17.0,W::Semibold,Color32::from_white_alpha(198),H::Left);
+            c.centered_text(left,87.0,label,17.0,W::Semibold,Color32::from_white_alpha(198),H::Left);
             if lyrics.is_some() && !sync {
-                if c.hit(X,66.0,LENGTH,43.0,"show-plain").on_hover_cursor(egui::CursorIcon::PointingHand).clicked(){
+                if c.hit(left,66.0,length,43.0,"show-plain").on_hover_cursor(egui::CursorIcon::PointingHand).clicked(){
                     self.settings.player.multiline=true;
                     self.settings.save();
                 }
@@ -180,13 +217,17 @@ impl App {
                 if retry.clicked(){self.ly.key.clear();self.ly.manual_retry=true;}
             }
         }
-        let seconds=self.island_scrubber(c,X,120.0,LENGTH,false,cmds);
+        false
+    }
+
+    fn panel_transport(&mut self,c:&Card,left:f32,length:f32,hidden:bool,cmds:&mut Vec<Cmd>) {
+        let seconds=self.island_scrubber(c,left,120.0,length,false,cmds);
         let duration=if self.media.duration>0.0{crate::pages::mmss(self.media.duration)}else{"--:--".into()};
-        self.island_controls(c,352.0,154.0,false,true,cmds);
+        self.island_controls(c,if hidden {WIDTH*0.5}else{352.0},154.0,false,true,cmds);
         let time=crate::pages::mmss(seconds);
         let label=format!("{} / {}",time,duration);
         let size=if label.len()>14 {9.0}else{11.5};
-        c.centered_text(245.0,154.0,&label,size,W::Regular,Color32::from_white_alpha(202),H::Center);
+        c.centered_text(left+43.,154.0,&label,size,W::Regular,Color32::from_white_alpha(202),H::Center);
         self.island_volume(c,cmds);
     }
 }

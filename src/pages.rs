@@ -10,22 +10,6 @@ pub(crate) fn mmss(secs: f64) -> String {
     format!("{:02}:{:02}", s / 60, s % 60)
 }
 
-/// 由标题生成稳定的封面渐变色。
-fn cover_colors(title: &str) -> (Color32, Color32) {
-    let mut h: u64 = 1469598103934665603;
-    for b in title.bytes() {
-        h = (h ^ b as u64).wrapping_mul(1099511628211);
-    }
-    let palette = [
-        (Color32::from_rgb(255, 94, 98), Color32::from_rgb(255, 153, 102)),
-        (Color32::from_rgb(86, 204, 242), Color32::from_rgb(47, 128, 237)),
-        (Color32::from_rgb(168, 85, 247), Color32::from_rgb(236, 72, 153)),
-        (Color32::from_rgb(52, 211, 153), Color32::from_rgb(16, 120, 200)),
-        (Color32::from_rgb(251, 191, 36), Color32::from_rgb(239, 68, 68)),
-    ];
-    palette[(h % palette.len() as u64) as usize]
-}
-
 impl App {
     // ================= 音乐 =================
     pub(crate) fn page_music(&mut self, c: &Card, _env: &Env, cmds: &mut Vec<Cmd>) {
@@ -59,7 +43,7 @@ impl App {
                 .with_texture(texture.id(), uv),
             );
         } else {
-            let (a, b) = cover_colors(&np.title);
+            let (a, b) = (Color32::from_rgb(92, 93, 100), Color32::from_rgb(46, 47, 52));
             let cc = c.clipped(44.0, art_y, art_size, art_size);
             cc.vgrad(44.0, art_y, art_size, art_size, 10.0, a, b);
             paint::note(
@@ -137,13 +121,15 @@ impl App {
         c.text(right, time_y, &remaining, time_size, W::Regular, tc, H::Right);
         let (bh, _) = c.hover_t(&bar);
         let th = lerp(3.5, 5.0, bh);
-        c.fill(bx, by - th / 2.0, bw, th, th / 2.0, Color32::from_gray(90));
-        if frac > 0.0 {
-            c.fill(bx, by - th / 2.0, (bw * frac).max(th), th, th / 2.0, theme::WHITE);
-        }
-        if bh > 0.01 {
-            c.faded(bh).circle(bx + bw * frac, by, 4.5, theme::WHITE);
-        }
+        self.paint_music_progress(c, |ink, rail| {
+            c.fill(bx, by - th / 2.0, bw, th, th / 2.0, rail);
+            if frac > 0.0 {
+                c.fill(bx, by - th / 2.0, (bw * frac).max(th), th, th / 2.0, ink);
+            }
+            if bh > 0.01 {
+                c.faded(bh).circle(bx + bw * frac, by, 4.5, ink);
+            }
+        });
         if bar.clicked() || bar.drag_stopped() {
             if let Some(position) = seek_position {
                 self.music_seek_ui = Some((position, np.title.clone()));

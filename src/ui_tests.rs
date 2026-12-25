@@ -16,6 +16,8 @@ struct H {
     cursor: Option<Pos2>,
     cmds: Vec<crate::app::Cmd>,
     region: Rect,
+    rendered_bounds: Rect,
+    font_pixels: usize,
     hit: Rect,
     secondary_hit: Option<Rect>,
     shapes: Vec<egui::epaint::ClippedShape>,
@@ -53,6 +55,8 @@ impl H {
             cursor: None,
             cmds: vec![],
             region: Rect::NOTHING,
+            rendered_bounds: Rect::NOTHING,
+            font_pixels: 0,
             hit: Rect::NOTHING,
             secondary_hit: None,
             shapes: vec![],
@@ -125,6 +129,9 @@ impl H {
         });
         self.cursor_icon = output.platform_output.cursor_icon;
         if let Some(raster) = &mut self.music_preview {
+            raster.w = canvas.width().ceil() as usize;
+            raster.h = canvas.height().ceil() as usize;
+            raster.buf.resize(raster.w * raster.h, [0.; 4]);
             raster.update_textures(&output.textures_delta);
         }
         self.shapes = output.shapes;
@@ -154,8 +161,8 @@ impl H {
         }]);
     }
     fn window(&self) -> Rect {
-        let size = Vec2::new(WIN_W, WIN_H);
-        Rect::from_min_size(Pos2::new((WIN_W - size.x) / 2.0, 0.0), size)
+        let width = self.app.requested_horizontal_width();
+        Rect::from_min_size(Pos2::ZERO, Vec2::new(width, WIN_H))
     }
 }
 
@@ -184,14 +191,19 @@ fn island_drag_input(
 ) -> Rect {
     use crate::{display_layout, side_dock};
     let dock = h.app.settings.dock;
-    let canvas = h.app.canvas(h.app.canvas_width());
+    let wanted = (h.app.requested_horizontal_width()/64.).ceil()*64.;
+    let canvas = h.app.canvas(wanted.min(((bounds.right-bounds.left) as f32/ppp).max(WIN_W)));
     let (width, height) = if dock.is_side() {
         canvas.side
     } else {
         (canvas.width, canvas.height)
     };
     let offset = h.app.placement_offset();
-    let (x, y) = if let Some((center, height)) = h.app.taskbar_placement() {
+    let physical = pointer.map(|p| (bounds.left + (p.x * ppp).round() as i32,
+        bounds.top + (p.y * ppp).round() as i32));
+    let (x, y) = if let Some((x,y)) = h.app.floating_center(bounds,ppp,physical) {
+        Some((x - (width*ppp*0.5).round() as i32, y - (height*ppp*0.5).round() as i32))
+    } else if let Some((center, height)) = h.app.taskbar_placement() {
         Some((
             center - (width * ppp / 2.0).round() as i32,
             bounds.bottom - (height * ppp).round() as i32,
@@ -269,10 +281,21 @@ fn island_drag_input(
                 );
                 h.region = out.region;
                 h.hit = out.hit;
+                h.secondary_hit = out.resident_hit;
+                h.rendered_bounds = ctx.paint_bounds().union(out.hit)
+                    .union(out.resident_hit.unwrap_or(Rect::NOTHING));
                 h.cmds.extend(out.cmds);
             });
     });
     h.cursor_icon = output.platform_output.cursor_icon;
+    h.font_pixels = output.textures_delta.set.iter().filter(|(id,_)| *id == egui::TextureId::default())
+        .map(|(_,part)|part.image.size().iter().product::<usize>()).sum();
+    if let Some(raster) = &mut h.music_preview {
+        raster.w = width.ceil() as usize;
+        raster.h = height.ceil() as usize;
+        raster.buf.resize(raster.w * raster.h, [0.; 4]);
+        raster.update_textures(&output.textures_delta);
+    }
     h.shapes = output.shapes;
     screen
 }

@@ -8,6 +8,8 @@ use eframe::egui::{self, Color32, Pos2};
 use std::time::{Duration, Instant};
 
 mod diagnostics;
+#[cfg(windows)]
+mod display_recovery;
 mod graphics;
 
 struct Shell {
@@ -27,7 +29,7 @@ struct Shell {
     #[cfg(windows)]
     layered_capture_bounds: egui::Rect,
     media: smtc::Shared,
-    seek_rx: Option<(&'static str, std::sync::mpsc::Receiver<bool>)>,
+    seek_rx: Option<(&'static str, smtc::NowPlaying, std::sync::mpsc::Receiver<bool>)>,
     media_control: Option<smtc::ControlWorker>,
     music_volume_rx: Option<(String, std::sync::mpsc::Receiver<bool>)>,
     _resource_monitor: Option<daozai::resources::Monitor>,
@@ -49,6 +51,8 @@ struct Shell {
     taskbar_watch: Option<daozai::taskbar_lane::Watch>,
     #[cfg(windows)]
     placed_lane: Option<(i32, f32)>,
+    #[cfg(windows)]
+    placed_float: Option<(i32,i32)>,
     #[cfg(windows)]
     placed_canvas: Option<daozai::display_layout::Canvas>,
     #[cfg(windows)]
@@ -105,6 +109,8 @@ impl Shell {
         if !diagnostics::spawn_replacement_with_args(&[]) {
             return false;
         }
+        #[cfg(windows)]
+        display_recovery::disarm();
         self.app.save_window_before_exit();
         std::process::exit(0);
     }
@@ -136,9 +142,7 @@ impl Shell {
             app.open_settings();
         }
         let media = smtc::shared();
-        let media_enabled = smtc::spawn_poller(media.clone(), cc.egui_ctx.clone());
-        media_enabled.store(app.settings.player.enabled, std::sync::atomic::Ordering::Relaxed);
-        media_enabled.set_browser_audio(app.settings.browser_audio);
+        let media_enabled = smtc::spawn_configured_poller(media.clone(), cc.egui_ctx.clone(), &app.settings);
         // 岛体大小只作用于主窗口，在首帧之前生效，避免启动时先按 100% 闪一下。
         #[cfg(windows)]
         eframe::set_root_viewport_scale(app.settings.island_scale());
@@ -193,6 +197,8 @@ impl Shell {
             #[cfg(windows)]
             placed_lane: None,
             #[cfg(windows)]
+            placed_float: None,
+            #[cfg(windows)]
             placed_canvas: None,
             #[cfg(windows)]
             oled_shift: (0, 0),
@@ -241,7 +247,7 @@ impl Shell {
                 .floor()
                 .max(app::WIN_W)
         });
-        let wanted = self.app.requested_horizontal_width().max(self.horizontal_width);
+        let wanted = self.app.requested_horizontal_width();
         // 预留一小段余量，常驻数值更新时不必反复调整原生窗口。
         ((wanted / 64.0).ceil() * 64.0).min(available)
     }
@@ -481,9 +487,9 @@ impl eframe::App for Shell {
             ));
         }
         self.media_enabled
-            .store(music_on && !guarded, std::sync::atomic::Ordering::Relaxed);
+            .set_sources(self.app.settings.browser_audio, &self.app.settings.music_apps);
         self.media_enabled
-            .set_browser_audio(self.app.settings.browser_audio);
+            .store(music_on && !guarded, std::sync::atomic::Ordering::Release);
         if !music_on {
             self.seek_rx = None;
             self.music_volume_rx = None;
@@ -637,7 +643,9 @@ impl eframe::App for Shell {
         mark!("帧间隔等待");
         #[cfg(windows)]
         let bounds = display.map(|d| {
-            if lane.is_some() {
+            if self.app.floating() && d.work.right>d.work.left && d.work.bottom>d.work.top {
+                d.work
+            } else if lane.is_some() {
                 d.bounds
             } else {
                 d.dock_bounds(self.app.settings.dock, self.app.settings.avoids_top_bar())
@@ -651,8 +659,23 @@ impl eframe::App for Shell {
             ctx.request_repaint_after(Duration::from_millis(32));
         }
         #[cfg(windows)]
+        let floating = bounds.and_then(|bounds| {
+            let point = (self.app.floating() && self.app.dragging_position()).then(desktop_cursor).flatten();
+            let scale = display.filter(|_|self.app.dragging_position()).map_or(
+                ctx.pixels_per_point(), |d| d.scale(island_scale*ctx.zoom_factor()));
+            self.app.floating_center(bounds,scale,point)
+        });
+        // In-flight pixels use the previous coordinate system. Never display
+        // an edge or taskbar frame at the centre of a newly floating host.
+        #[cfg(windows)]
+        let reanchor = self.placed && (self.placed_float.is_some() != floating.is_some()
+            || self.placed_lane.is_some() != lane.is_some()
+            || self.placement_key.2 != placement_key.2
+            || self.placement_key.0 != placement_key.0);
+        #[cfg(windows)]
         if !self.placed
             || refresh
+            || self.placed_float != floating
             || self.placed_lane != lane
             || self.placed_canvas != Some(self.app.canvas(self.horizontal_width))
             || self.placed_bounds != bounds
@@ -670,7 +693,7 @@ impl eframe::App for Shell {
                 });
             if bounds.is_some_and(|b| {
                 self.native.as_mut().is_some_and(|w| {
-                    w.place_on_display(
+                    w.place_anchored(
                         scale,
                         b,
                         offset,
@@ -678,11 +701,14 @@ impl eframe::App for Shell {
                         shift,
                         self.app.canvas(self.horizontal_width),
                         lane,
+                        floating,
+                        reanchor,
                     )
                 })
             }) {
                 self.placed_bounds = bounds;
                 self.placed_lane = lane;
+                self.placed_float = floating;
                 self.placed_canvas = Some(self.app.canvas(self.horizontal_width));
                 if !self.placed {
                     diagnostics::startup("目标屏幕物理坐标定位完成，已请求显示");
@@ -714,20 +740,27 @@ impl eframe::App for Shell {
                 .app
                 .update_fullscreen(daozai::system::fullscreen(foreground_changed), island);
         }
-        if let Some((message, rx)) = &self.seek_rx {
+        let mut env = self.env(ctx);
+        if let Some((message, origin, rx)) = &self.seek_rx {
             if let Some(success) = match rx.try_recv() {
                 Ok(success) => Some(success),
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(false),
                 Err(_) => None,
             } {
-                let message = *message;
-                self.seek_rx = None;
-                if !success {
-                    self.app.say(message);
+                if !success && origin.same_seek_track(&env.media) {
+                    self.app.seek_failed(message);
                 }
+                self.seek_rx = None;
             }
         }
-        let mut env = self.env(ctx);
+        // The dedicated player draws in its own viewport. Hide the island
+        // without suspending lyric clocks, per-player levels or media queries.
+        let full_player = self.app.full_player_open();
+        if full_player {
+            env.cursor = None;
+            env.desktop_cursor = None;
+            env.fullscreen_hidden = false;
+        }
         let music_hidden = !self.app.settings.player.enabled
             || self.app.settings.player.hide_idle && !self.app.island_has_session(&env.media);
         if music_hidden {
@@ -791,12 +824,15 @@ impl eframe::App for Shell {
         let mut window_timings = None;
         // 换屏淡出和全屏隐藏共用空区域，换屏期间不开放触摸唤醒区。
         #[cfg(windows)]
-        let hidden_now = hidden_now || out.handoff_hidden;
+        let hidden_now = hidden_now || out.handoff_hidden || full_player || self.app.full_player_open();
         #[cfg(windows)]
         let page_animating =
             self.app.render_compat_running && out.expanded && ctx.requested_repaint_last_pass();
         #[cfg(windows)]
         let interactive_transition = !hidden_now && (out.interactive_transition || page_animating);
+        #[cfg(windows)]
+        let active_playback = !hidden_now && out.expanded && out.animating
+            && out.repaint_after < daozai::layered::AMBIENT_READBACK;
         #[cfg(windows)]
         let visual_interval = if page_animating || !out.animating {
             self.interaction_interval
@@ -813,7 +849,7 @@ impl eframe::App for Shell {
             let hovering = env
                 .cursor
                 .is_some_and(|p| out.hit.contains(p) || out.resident_hit.is_some_and(|r| r.contains(p)));
-            let shift = if !self.app.settings.oled_shift || lane.is_some() {
+            let shift = if !self.app.settings.oled_shift || lane.is_some() || floating.is_some() {
                 (0, 0)
             } else if !hidden_now && !hovering && self.app.oled_shift_idle(ctx) {
                 ctx.request_repaint_after(daozai::oled_shift::until_next_step(self.t0.elapsed()));
@@ -822,7 +858,7 @@ impl eframe::App for Shell {
             } else {
                 self.oled_shift
             };
-            if lane.is_some() {
+            if lane.is_some() || floating.is_some() {
                 self.oled_shift = shift;
             }
             if shift != self.oled_shift {
@@ -876,13 +912,16 @@ impl eframe::App for Shell {
                             .any(|e| !matches!(e, egui::Event::Screenshot { .. })),
                     )
                 });
-                let result = shot.as_ref().and_then(|(image, region)| {
+                if reanchor {
+                    self.layered_capture_bounds = egui::Rect::NOTHING;
+                }
+                let result = shot.as_ref().filter(|_| !reanchor).and_then(|(image, region)| {
                     let start = Instant::now();
                     let result = native.present_readback(image.size, image.as_raw(), *region);
                     readback_trace = (image.size, start.elapsed(), result == Some(true));
                     result
                 });
-                let retry_full = shot.is_some() && result.is_none();
+                let retry_full = !reanchor && shot.is_some() && result.is_none();
                 let startup_capture = (!hidden_now && native.waiting_for_first_layered_frame())
                     .then(|| self.frame_at + self.interaction_interval);
                 // 若首张截图没产生回调，也继续尝试，直到正常交接或走轮廓回退。
@@ -894,18 +933,19 @@ impl eframe::App for Shell {
                 if !capture_transition {
                     self.layered_capture_bounds = egui::Rect::NOTHING;
                 }
-                let interactive = other_input || capture_transition || startup_capture.is_some();
-                if result != Some(false) || interactive {
+                let interactive = reanchor || other_input || capture_transition || startup_capture.is_some();
+                if !hidden_now && (result != Some(false) || interactive) {
                     // 输入结束后，短暂的切换过渡仍需逐帧交付。
                     let now = Instant::now();
                     // 循环画布的下一次采样交给事件循环，等待期间仍可立即响应输入。
-                    let wait = if capture_transition {
+                    let wait = if capture_transition || active_playback {
                         transition_readback_wait(
                             self.readback_at,
                             now,
                             self.interaction_interval,
                             visual_interval,
-                            other_input || retry_full || startup_capture.is_some() || !interactive_transition,
+                            reanchor || other_input || retry_full || startup_capture.is_some()
+                                || !interactive_transition && !active_playback,
                         )
                     } else {
                         daozai::layered::readback_delay(self.readback_at, now, interactive, out.repaint_after)
@@ -918,6 +958,17 @@ impl eframe::App for Shell {
                                     deadline,
                                     region: None,
                                 })
+                            } else if !self.app.render_compat_running && !retry_full {
+                                // The taskbar host stays large enough for any zoom. Copy only
+                                // actual paint, including shadows, the pill and transient toasts.
+                                native.layered_readback_surface().and_then(|surface| {
+                                    let painted = ctx.paint_bounds().union(out.hit)
+                                        .union(out.resident_hit.unwrap_or(egui::Rect::NOTHING));
+                                    self.layered_capture_bounds = self.layered_capture_bounds.union(painted);
+                                    daozai::layered::readback_region(
+                                        surface, self.layered_capture_bounds, ctx.pixels_per_point(),
+                                    )
+                                }).map(egui::UserData::new).unwrap_or_default()
                             } else if capture_transition && self.app.render_compat_running {
                                 let region = native
                                     .layered_readback_surface()
@@ -991,7 +1042,7 @@ impl eframe::App for Shell {
                 out.resident_clip.as_deref().filter(|_| !hidden_now),
             );
             // 游戏防误触时保持窗口区域为空，触摸唤醒区即使返回 HTTRANSPARENT 也会挡住其他进程的点击。
-            let touch_only = !music_hidden
+            let touch_only = !music_hidden && !full_player
                 && !game_guard
                 && !out.handoff_hidden
                 && (hidden_now || out.click_through && out.resident_hit.is_none());
@@ -1037,7 +1088,7 @@ impl eframe::App for Shell {
             if let Some(slot) = self.app.taskbar_slot().filter(|_| !hidden_now) {
                 native.keep_above_taskbar(slot.window);
             }
-            if !hidden_now && self.app.settings.dock == daozai::model::Dock::Top {
+            if !hidden_now && floating.is_none() && self.app.settings.dock == daozai::model::Dock::Top {
                 if refresh || foreground_changed {
                     native.yield_to_meeting_bar();
                 }
@@ -1051,7 +1102,8 @@ impl eframe::App for Shell {
                 }
             }
         }
-        let commands = out.cmds;
+        let mut commands = out.cmds;
+        self.app.full_player_frame(ctx, env.screen_locked, &mut commands);
         let commands = commands.into_iter().chain(
             self.app
                 .music_menu_frame(ctx, env.screen_locked || env.fullscreen_hidden),
@@ -1061,15 +1113,11 @@ impl eframe::App for Shell {
                 Cmd::Media(t) => {
                     self.media_fast_until = Some(Instant::now() + Duration::from_secs(3));
                     self.media_enabled.set_interval(smtc::POLL_FAST);
-                    let source = self
-                        .media
-                        .lock()
-                        .map(|media| media.source.clone())
-                        .unwrap_or_default();
+                    let source = &env.media.source;
                     let message = if source.eq_ignore_ascii_case("cloudmusic.exe") {
                         daozai::tr!(
-                            "网易云暂未适配进度跳转，请在客户端调整",
-                            "Seek in the NetEase Cloud Music app"
+                            "网易云未确认跳转，请打开主窗口后重试",
+                            "Seek unconfirmed. Open NetEase Cloud Music and retry."
                         )
                     } else if source.eq_ignore_ascii_case("bodian_pc.exe") {
                         daozai::tr!(
@@ -1094,14 +1142,22 @@ impl eframe::App for Shell {
                         .media_control
                         .as_ref()
                         .ok_or(())
-                        .and_then(|worker| worker.submit(t, source))
+                        .and_then(|worker| worker.submit_for_media(t, &env.media, self.media.clone()))
                     {
-                        Ok(Some(rx)) => self.seek_rx = Some((message, rx)),
+                        Ok(Some(rx)) => self.seek_rx = Some((message, env.media.clone(), rx)),
                         Ok(None) => {}
-                        Err(()) => self.app.say(daozai::tr!(
-                            "播放器正在响应，请稍后重试",
-                            "The music app is busy. Try again shortly."
-                        )),
+                        Err(()) => {
+                            let busy = daozai::tr!(
+                                "播放器正在响应，请稍后重试",
+                                "The music app is busy. Try again shortly."
+                            );
+                            if matches!(t,smtc::Transport::Seek(_)) {
+                                self.seek_rx = None;
+                                self.app.seek_failed(busy);
+                            } else {
+                                self.app.say(busy);
+                            }
+                        }
                     }
                 }
                 Cmd::OpenMusicPlayer(source) =>
@@ -1144,6 +1200,8 @@ impl eframe::App for Shell {
                     self.app.open_music_menu(ctx, point);
                 }
                 Cmd::QuitIsland => {
+                    #[cfg(windows)]
+                    display_recovery::disarm();
                     self.app.save_window_before_exit();
                     std::process::exit(0);
                 }
@@ -1171,7 +1229,11 @@ impl eframe::App for Shell {
         #[cfg(not(windows))]
         let autostart = daozai::model::AutostartState::Off;
         let settings_start = Instant::now();
+        let was_free = self.app.floating();
         self.app.settings_ui(ctx, autostart);
+        if was_free && !self.app.floating() && self.app.settings.player.floating_position.take().is_some() {
+            self.app.settings.save();
+        }
         #[cfg(windows)]
         daozai::native::set_mouse_passthrough_key(self.app.active_mouse_passthrough_key());
         let settings_cost = settings_start.elapsed();
@@ -1183,7 +1245,7 @@ impl eframe::App for Shell {
         #[cfg(windows)]
         let repaint_after = if hidden_now {
             Duration::from_secs(1)
-        } else if interactive_transition {
+        } else if interactive_transition || active_playback {
             visual_interval.saturating_sub(self.frame_at.elapsed())
         } else {
             out.repaint_after
@@ -1634,13 +1696,20 @@ where
     true
 }
 fn main() -> std::process::ExitCode {
+    #[cfg(windows)]
+    if let Some(exit) = display_recovery::enter(std::env::args_os().skip(1)) {
+        return exit;
+    }
     if !valid_startup_args(std::env::args_os().skip(1)) {
         return std::process::ExitCode::FAILURE;
     }
     daozai::locale::set(daozai::model::Settings::load().language);
     diagnostics::install();
     // 收集诊断：在单实例检查、创建窗口和初始化显卡之前处理，岛仔启动即崩溃、卡死时也能用。
-    match run() {
+    let result = run();
+    #[cfg(windows)]
+    display_recovery::disarm();
+    match result {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
             diagnostics::report(
@@ -1796,6 +1865,10 @@ fn run() -> eframe::Result<()> {
     // 单实例（与原版同名互斥体）
     #[cfg(windows)]
     if !daozai::tray::single_instance() {
+        // A manual launch can beat recovery. It must keep its own focus.
+        if std::env::args_os().any(|arg| arg == "--restart-after") {
+            return Ok(());
+        }
         if !daozai::tray::activate_existing() {
             diagnostics::report("程序已在运行，但暂时无法打开窗口。\n请稍后重试；若仍无法打开，请在任务管理器的“详细信息”中结束应用进程 后重试。", "已有实例可能正在启动或已无响应。请稍后重试；若仍无法打开，请在任务管理器的“详细信息”中结束应用进程，再重新启动。");
         }

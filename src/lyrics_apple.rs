@@ -1,15 +1,15 @@
 //! Apple Music has no native LRC cache. Return as soon as a verified synchronized
 //! result arrives; do not let old HTTP responses block the next track's local hit.
-use super::{FetchError, Lyrics, fetch_from, fetch_netease, fetch_qqmusic, outcome, romanized, trace};
+use super::{FetchError, Lyrics, catalog, fetch_netease, outcome, romanized, trace};
 use crate::resources::Lane;
 use std::{cell::RefCell,sync::{Arc, Weak, mpsc},time::{Duration,Instant}};
 
 type ResultSet = Result<Lyrics, FetchError>;
 type Source = (&'static str, fn(&str,&str,f64)->ResultSet);
 const PROVIDERS: [Source;3]=[
-    ("LRCLIB",|t,a,d|fetch_from("https://lrclib.net",t,a,d)),
+    ("LRCLIB",|t,a,d|catalog::primary("https://lrclib.net",t,a,d)),
     ("网易云",|t,a,d|fetch_netease("https://music.163.com",t,a,d)),
-    ("QQ音乐",|t,a,d|fetch_qqmusic("https://c.y.qq.com",t,a,d)),
+    ("QQ音乐",catalog::qq),
 ];
 static WORKERS: [Lane;3]=[
     Lane::new("island-lrclib",2),Lane::new("island-netease",2),Lane::new("island-qq",2)
@@ -43,7 +43,13 @@ pub(super) fn remaining()->Result<Option<Duration>,FetchError>{
 }
 
 pub(super) fn lookup(track:&str,artist:&str,duration:f64)->(ResultSet,bool){
-    let until=Instant::now()+BUDGET;
+    let budget=if catalog::bilingual(track,artist,duration){Duration::from_secs(9)}else{BUDGET};
+    let until=Instant::now()+budget;
+    // Dropping a feature credit or a version suffix can select another
+    // recording of the same length. Preserve both on the Apple path.
+    if !super::split_feature(track).1.is_empty() || catalog::versioned(track) {
+        return race(track,artist,duration,until,PROVIDERS);
+    }
     super::fetch_variants(track,artist,duration,|t,a,d|race(t,a,d,until,PROVIDERS))
 }
 
@@ -52,33 +58,51 @@ fn race(track:&str,artist:&str,duration:f64,until:Instant,sources:[Source;3])->(
     let (tx,rx)=mpsc::channel();
     let owner=Arc::new(());
     let mut started=[false;3];
+    let mut primary_done=false;
+    let localize=catalog::bilingual(track,artist,duration);
     let mut finished=0;
     let mut plain=None;
     let mut transliterated=None;
+    let mut line_timed=None;
+    let mut grace=until;
     let mut failure=None;
     while finished<3 {
         if superseded(){return (Err(stopped()),true);}
+        if line_timed.is_some() && Instant::now()>=grace {break;}
         if Instant::now()>=until {failure=Some(stopped());break;}
         for (slot,&(label,provider)) in sources.iter().enumerate(){
-            if started[slot] || WORKERS[slot].active()>=2 {continue;}
+            if line_timed.is_some() || started[slot] || WORKERS[slot].active()>=2 {continue;}
             if slot>0 && started[0] && finished==0 && start.elapsed()<HEAD_START {continue;}
+            // Leave the usual fast path alone when it already has the track.
+            if slot==2 && localize && started[0] && !primary_done && start.elapsed()<Duration::from_millis(950){continue;}
             let Some(lease)=WORKERS[slot].acquire() else{continue;};
             let (t,a,token,deliver)=(track.to_owned(),artist.to_owned(),Arc::downgrade(&owner),tx.clone());
             started[slot]=true;
             if lease.spawn(move||{
                 ONLINE.with(|v|*v.borrow_mut()=Some((token,until)));
                 let result=remaining().and_then(|_|provider(&t,&a,duration));
-                let _=deliver.send((label,result));
+                let _=deliver.send((slot,label,result,super::take_trace()));
             }).is_none(){
                 failure=Some(stopped());finished+=1;
             }
         }
-        let Ok((label,result))=rx.recv_timeout(TICK.min(until.saturating_duration_since(Instant::now()))) else {continue;};
+        if line_timed.is_some() && finished>=started.iter().filter(|s|**s).count(){break;}
+        let Ok((slot,label,result,notes))=rx.recv_timeout(TICK.min(grace.saturating_duration_since(Instant::now()))) else {continue;};
         if superseded(){return (Err(stopped()),true);}
         finished+=1;
+        primary_done |= slot==0;
+        for note in notes {trace(||note);}
         trace(||format!("{label}:{} ({}ms)",outcome(&result),start.elapsed().as_millis()));
         match result {
-            Ok(l) if l.synced && !romanized(track,&l)=>return (Ok(l),failure.is_some()),
+            Ok(l) if l.synced && !romanized(track,&l)=>{
+                if super::timing::timed(&l){return (Ok(l),failure.is_some());}
+                // Only wait for providers already in flight. Never issue a
+                // second request after success, or wait out a slow provider.
+                if line_timed.is_none(){
+                    grace=until.min(Instant::now()+Duration::from_millis(115));
+                    line_timed=Some(l);
+                }
+            }
             Ok(l) if l.synced=>{transliterated.get_or_insert(l);}
             Ok(l)=>{plain.get_or_insert(l);}
             Err(FetchError::NotFound)=>{}
@@ -86,7 +110,7 @@ fn race(track:&str,artist:&str,duration:f64,until:Instant,sources:[Source;3])->(
         }
     }
     let incomplete=failure.is_some();
-    (transliterated.or(plain).ok_or_else(||failure.unwrap_or(FetchError::NotFound)),incomplete)
+    (line_timed.or(transliterated).or(plain).ok_or_else(||failure.unwrap_or(FetchError::NotFound)),incomplete)
 }
 #[cfg(test)]
 mod music_island_tests {
@@ -105,12 +129,44 @@ mod music_island_tests {
     }
     // Serialize deterministic fakes to avoid competing for production worker slots.
     static SERIAL:std::sync::Mutex<()>=std::sync::Mutex::new(());
+    #[test] fn apple_multilingual_primary_success_skips_catalog(){
+        use std::sync::atomic::{AtomicUsize,Ordering};
+        static CALLS: AtomicUsize=AtomicUsize::new(0);
+        fn markers(t:&str,a:&str,d:f64)->ResultSet{
+            CALLS.fetch_add(1,Ordering::Relaxed);
+            good(t,a,d)
+        }
+        fn delayed(t:&str,a:&str,d:f64)->ResultSet{
+            std::thread::sleep(Duration::from_millis(245));
+            good(t,a,d)
+        }
+        let _guard=SERIAL.lock().unwrap();
+        let result=race("测试","Band & Singer",180.,Instant::now()+Duration::from_secs(2),
+            [("text",delayed),("missing",missing),("credit",markers)]);
+        assert!(result.0.unwrap().synced);
+        assert_eq!(CALLS.load(Ordering::Relaxed),0);
+        let _=super::super::take_trace();
+    }
     #[test] fn slow_primary_does_not_block_synced_fallback(){
         let _guard=SERIAL.lock().unwrap();
         let begin=Instant::now();
         let (lyrics,_) = run([("slow",slow),("text",unsynced),("sync",good)]);
         assert!(lyrics.unwrap().synced);
         assert!(begin.elapsed()<Duration::from_millis(1500));
+    }
+    #[test] fn apple_prefers_word_marks_without_waiting_for_a_slow_provider(){
+        let _guard=SERIAL.lock().unwrap();
+        fn lines(t:&str,a:&str,d:f64)->ResultSet{
+            std::thread::sleep(Duration::from_millis(195));good(t,a,d)
+        }
+        fn words(_: &str,_:&str,_:f64)->ResultSet{
+            std::thread::sleep(Duration::from_millis(85));
+            Ok(parse_lrc("[00:01]<00:01>甲<00:01.20>乙<00:02>\n[00:02]<00:02>甲<00:02.2>乙<00:02.6>"))
+        }
+        let start=Instant::now();
+        let result=run([("lines",lines),("words",words),("stalled",slow)]).0.unwrap();
+        assert!(super::super::timing::timed(&result));
+        assert!(start.elapsed()<Duration::from_secs(1));
     }
     #[test] fn missing_is_distinct_from_an_incomplete_search(){
         let _guard=SERIAL.lock().unwrap();

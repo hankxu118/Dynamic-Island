@@ -10,6 +10,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 // ---------- 颜色（原版逐像素取色，少量为审美微调） ----------
+/// A neutral accent for controls. Only the playback timeline borrows the sleeve hue.
+pub(crate) fn control_accent(dark: bool) -> Color32 {
+    if dark { Color32::from_rgb(227, 228, 232) } else { Color32::from_rgb(49, 50, 55) }
+}
+
 pub const RED: Color32 = Color32::from_rgb(242, 48, 70);
 
 pub const BLUE: Color32 = Color32::from_rgb(62, 172, 248);
@@ -43,6 +48,10 @@ pub enum W {
     Regular,
     Semibold,
     Bold,
+}
+
+pub(crate) fn lyric_weight(bold: bool) -> W {
+    if bold { W::Bold } else { W::Regular }
 }
 
 pub fn font(size: f32, w: W) -> FontId {

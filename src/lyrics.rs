@@ -2,6 +2,10 @@
 
 #[path="lyrics_apple.rs"]
 pub(crate) mod fast;
+#[path="lyric_timing.rs"]
+mod timing;
+#[path="lyric_catalog.rs"]
+mod catalog;
 
 const MAX_TEXT:usize=1024*1024;
 const MAX_LINES:usize=5000;
@@ -112,6 +116,22 @@ impl FetchError {
     }
 }
 
+impl LyricsLine {
+    /// Empty timing cues and standalone section labels delimit instrumental
+    /// passages. Never hide words that have their own sung timing or a sentence
+    /// that happens to contain the same word.
+    pub(crate) fn interlude(&self) -> bool {
+        let text = self.text.trim();
+        if text.is_empty() {return true;}
+        if !self.spans.is_empty() || text.len()>48 {return false;}
+        let label = [('[',']'),('【','】'),('(',')'),('（','）')].into_iter()
+            .find_map(|(left,right)|text.strip_prefix(left)?.strip_suffix(right))
+            .unwrap_or(text).trim();
+        matches!(label,"间奏"|"間奏") || label.eq_ignore_ascii_case("instrumental")
+            || label.eq_ignore_ascii_case("interlude")
+    }
+}
+
 impl Lyrics {
 
     pub(crate) fn line_end(&self,index:usize,fallback:f32)->f32 {
@@ -140,9 +160,9 @@ fn parse_time(tag: &str) -> Option<f32> {
 pub fn parse_lrc(raw: &str) -> Lyrics {
     let mut lyrics = parse_lrc_without_file_offset(raw);
     if lyrics.synced {
-        let offset = lrc_file_offset_ms(raw.trim_start_matches('\u{feff}')) as f32 / 1000.0;
-        if offset != 0.0 {
-            for line in &mut lyrics.lines { line.t = (line.t - offset).max(0.0); }
+        let offset = lrc_file_offset_ms(raw.trim_start_matches('\u{feff}'));
+        if offset != 0 {
+            for line in &mut lyrics.lines { timing::shift(line,offset); }
         }
     }
     lyrics
@@ -162,6 +182,10 @@ fn lrc_file_offset_ms(raw: &str) -> i32 {
 pub(crate) fn parse_lrc_without_file_offset(raw: &str) -> Lyrics {
     if raw.len()>MAX_TEXT{return rejected_lyrics();}
     let raw = raw.trim_start_matches('\u{feff}');
+    if raw.contains("](") && raw.contains(",0)") {
+        let doc=parse_tagged(raw,true);
+        if doc.synced {return doc;}
+    }
     let mut lines = Vec::new();
     let mut copied=0usize;
     for line in raw.lines() {
@@ -183,12 +207,18 @@ pub(crate) fn parse_lrc_without_file_offset(raw: &str) -> Lyrics {
         if body.is_empty() && times.is_empty() {
             continue;
         }
-        for t in times {
-            lines.push(LyricsLine { t, text: body.to_string(), spans: Vec::new() });
+        if let Some(&base)=times.first() {
+            for t in times {lines.push((t,base,body));}
         }
     }
-    lines.sort_by(|a, b| a.t.partial_cmp(&b.t).unwrap_or(std::cmp::Ordering::Equal));
+    lines.sort_by(|a,b|a.0.total_cmp(&b.0));
     let synced = !lines.is_empty();
+    let lines=lines.iter().map(|&(t,base,body)|{
+        let next=if body.contains('<') {
+            lines.get(lines.partition_point(|row|row.0<=t)).map(|row|row.0)
+        } else {None};
+        timing::enhanced(body,base,t,next)
+    }).collect();
     Lyrics { lines, synced }
 }
 
@@ -429,18 +459,27 @@ pub fn fetch_for_source(source:&str,track:&str,artist:&str,duration:f64,song_id:
 }
 
 fn parse_krc(raw:&str)->Lyrics {
+    parse_tagged(raw,false)
+}
+
+// KRC counts within the line. YRC starts each range on the song clock.
+fn parse_tagged(raw:&str,absolute:bool)->Lyrics {
     if raw.len()>MAX_TEXT || raw.lines().count()>MAX_LINES/2{return rejected_lyrics();}
     static LINE_TAG:std::sync::OnceLock<regex::Regex>=std::sync::OnceLock::new();
     static WORD_TAG:std::sync::OnceLock<regex::Regex>=std::sync::OnceLock::new();
+    static ABSOLUTE_TAG:std::sync::OnceLock<regex::Regex>=std::sync::OnceLock::new();
     // 本地歌词会被轮询读取，正则只编译一次。
     let line_tag=LINE_TAG.get_or_init(||regex::Regex::new(r"^\[(\d+),(\d+)\]").unwrap());
-    let word_tag=WORD_TAG.get_or_init(||regex::Regex::new(r"<(\d+),(\d+),\d+>").unwrap());
+    let word_tag=if absolute {
+        ABSOLUTE_TAG.get_or_init(||regex::Regex::new(r"\(([0-9]+),([0-9]+),[0-9]+\)").unwrap())
+    }else{WORD_TAG.get_or_init(||regex::Regex::new(r"<(\d+),(\d+),\d+>").unwrap())};
     let mut timed=Vec::new();
     for line in raw.lines() {
         let Some(c)=line_tag.captures(line) else{continue;};
         let (Ok(start),Ok(length))=(c[1].parse::<u32>(),c[2].parse::<u32>()) else{continue;};
         let Some(end)=start.checked_add(length).filter(|end|*end<=86_400_000) else{continue;};
         let body=&line[c.get(0).unwrap().end()..];
+        if absolute && !word_tag.is_match(body) {continue;}
         let text=word_tag.replace_all(body,"");
         let leading=text.len()-text.trim_start().len();
         let text=text.trim().to_owned();
@@ -448,6 +487,7 @@ fn parse_krc(raw:&str)->Lyrics {
         let mut tags=word_tag.captures_iter(body).peekable();
         let mut offset=tags.peek().map_or(0, |tag|tag.get(0).unwrap().start());
         let mut spans=Vec::new();
+        let mut malformed=false;
         while let Some(tag)=tags.next() {
             let from=tag.get(0).unwrap().end();
             let to=tags.peek().map_or(body.len(), |next|next.get(0).unwrap().start());
@@ -455,17 +495,22 @@ fn parse_krc(raw:&str)->Lyrics {
             offset+=to-from;
             let finish=offset.saturating_sub(leading).min(text.len());
             let range=tag[1].parse::<u32>().ok().zip(tag[2].parse::<u32>().ok())
-                .and_then(|(relative,len)|start.checked_add(relative).zip((len>0).then_some(len)))
-                .and_then(|(a,len)|a.checked_add(len).filter(|b|*b<=end).map(|b|(a,b)));
-            if let Some((a,b))=range.filter(|_|begin<finish) {
+                .and_then(|(time,len)|{
+                    let a=if absolute {(time>=start).then_some(time)}else{start.checked_add(time)}?;
+                    let b=a.checked_add(len)?;
+                    (len>0 && b<=end.saturating_add(1) && a<end).then_some((a,b.min(end)))
+                });
+            if begin>=finish {continue;}
+            if let Some((a,b))=range {
+                if spans.len()>=512 {malformed=true;break;}
                 spans.push(TimedSpan{from:begin,to:finish,start_ms:a,end_ms:b});
-            }
+            }else if !text[begin..finish].trim().is_empty() {malformed=true;}
         }
-        if !valid_spans(&text,&spans) { spans.clear(); }
+        if malformed || !valid_spans(&text,&spans) { spans.clear(); }
         timed.push((start,end,text,spans));
     }
     // KRC 的原生偏移由来源自行处理（如酷狗），不能在 LRC 回退中再按 LRC 方向应用。
-    if timed.is_empty(){return parse_lrc_without_file_offset(raw);}
+    if timed.is_empty(){return if absolute {Lyrics::default()}else{parse_lrc_without_file_offset(raw)};}
     timed.sort_by_key(|line|line.0);
     let mut lines=Vec::new();
     for (i,(start,end,text,spans)) in timed.iter().enumerate() {
@@ -536,6 +581,7 @@ const TIMED_CACHE_LIMIT: usize = MAX_TEXT * 6;
 
 fn read_cache(path:&std::path::Path)->Option<Lyrics> {
     use std::io::Read;
+    if let Some(doc)=timing::sidecar(path) {return Some(doc);}
     let file=std::fs::File::open(path).ok()?;
     if file.metadata().ok()?.len()>TIMED_CACHE_LIMIT as u64{rejected_lyrics();return None;}
     let mut raw=String::new();
@@ -742,15 +788,21 @@ fn fetch_netease(base:&str,track:&str,artist:&str,duration:f64)->Result<Lyrics,F
     let (query_title,query_artist)=search_terms(track,artist);
     let mut candidates=Vec::new();
     // 「歌名 歌手」搜不到时再只按歌名搜一次：多歌手、译名歌手常让组合关键词落空，匹配仍校验歌手和时长。
-    for (i,query) in [format!("{query_title} {query_artist}"),query_title.clone()].into_iter().enumerate() {
+    for query in [format!("{query_title} {query_artist}"),query_title.clone()] {
         let url=format!("{base}/api/search/get/web?s={}&type=1&limit=30",urlencode(&query));
-        let result=match request_json(&url,base){Ok(result)=>result,Err(error) if i==0=>return Err(error),Err(_)=>break};
+        let result=request_json(&url,base)?;
         if result.get("code").and_then(|v|v.as_i64())!=Some(200){
-            if i==0{return Err(FetchError::Unavailable("网易云搜索未成功".into()));}
-            break;
+            return Err(FetchError::Unavailable("网易云搜索未成功".into()));
         }
-        let items=result.pointer("/result/songs").and_then(|v|v.as_array()).cloned().unwrap_or_default();
-        candidates=netease_candidates(&items,track,artist,duration);
+        // A successful HTTP response can still contain an opaque payload.
+        // Do not turn it into a negative lyric cache entry or retry the same format.
+        let payload=&result["result"];
+        let items=match payload["songs"].as_array(){
+            Some(songs)=>songs.as_slice(),
+            None if payload.is_object() && payload["songCount"].as_u64()==Some(0)=>&[],
+            None=>return Err(FetchError::InvalidResponse("网易云未返回可用的歌曲列表".into())),
+        };
+        candidates=netease_candidates(items,track,artist,duration);
         if !candidates.is_empty(){break;}
     }
     let mut plain=None;
@@ -770,11 +822,18 @@ fn fetch_netease_song(base:&str,id:u64)->Result<Lyrics,FetchError>{
     let result=request_json(&format!("{base}/api/song/lyric?id={id}&lv=-1&kv=-1&tv=-1"),base)?;
     if result.get("code").and_then(|v|v.as_i64())!=Some(200){return Err(FetchError::Unavailable("网易云取词未成功".into()));}
     if result.get("nolyric").and_then(|v|v.as_bool())==Some(true) || result.get("uncollected").and_then(|v|v.as_bool())==Some(true){return Err(FetchError::NotFound);}
+    parse_netease_lyrics(&result)
+}
+fn parse_netease_lyrics(result:&serde_json::Value)->Result<Lyrics,FetchError> {
+    if let Some(raw)=result.pointer("/yrc/lyric").and_then(|v|v.as_str()) {
+        let timed=parse_lrc(raw);
+        if timing::timed(&timed) {return Ok(timed);}
+    }
     let raw=result.pointer("/lrc/lyric").and_then(|v|v.as_str()).filter(|s|!s.trim().is_empty()).ok_or(FetchError::NotFound)?;
     Ok(lyrics_from_text(raw))
 }
 
-fn is_credit(text:&str)->bool {
+pub(crate) fn is_credit(text:&str)->bool {
     static CREDIT:std::sync::OnceLock<regex::Regex>=std::sync::OnceLock::new();
     CREDIT.get_or_init(||regex::Regex::new(r"^\s*(?:作词|作曲|编曲|词|曲|演唱|原唱|制作人|监制|混音|母带|和声|吉他|贝斯|鼓|弦乐|录音|出品|发行|OP|SP|Lyrics?|Lyricist|Composer|Arranger|Producer)\s*[:：]").unwrap()).is_match(text)
 }
@@ -807,15 +866,27 @@ fn qq_candidates(items:&[serde_json::Value],track:&str,artist:&str,duration:f64)
 }
 
 fn fetch_qqmusic(base:&str,track:&str,artist:&str,duration:f64)->Result<Lyrics,FetchError> {
+    let ids=qq_search(base,track,artist,duration,false)?;
+    qq_lyrics(base,ids)
+}
+
+fn qq_search(base:&str,track:&str,artist:&str,duration:f64,localized:bool)->Result<Vec<String>,FetchError> {
     if track.trim().is_empty() || artist.trim().is_empty(){return Err(FetchError::IncompleteMetadata);}
     let (query_title,query_artist)=search_terms(track,artist);
-    let query=urlencode(&format!("{query_title} {query_artist}"));
+    let terms=if localized {catalog::terms(&query_title,&query_artist)} else {format!("{query_title} {query_artist}")};
+    let query=urlencode(&terms);
     let result=request_json_with_retry(&format!("{base}/soso/fcgi-bin/client_search_cp?w={query}&format=json&p=1&n=12"),"https://y.qq.com/",true)?;
     if result["code"].as_i64()!=Some(0){return Err(FetchError::Unavailable("QQ 音乐搜索未成功".into()));}
     let items=result.pointer("/data/song/list").and_then(|v|v.as_array()).ok_or_else(||FetchError::InvalidResponse("QQ 音乐未返回歌曲列表".into()))?;
+    if !localized {return Ok(qq_candidates(items,track,artist,duration));}
+    // A translated credit must include every singer, even for a solo recording.
+    Ok(catalog::exact_qq_ids(items,track,artist,duration))
+}
+
+fn qq_lyrics(base:&str,ids:Vec<String>)->Result<Lyrics,FetchError> {
     let mut plain=None;
     let mut failure=FetchError::NotFound;
-    for mid in qq_candidates(items,track,artist,duration) {
+    for mid in ids {
         let result=match request_json_with_retry(&format!("{base}/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid={mid}&format=json&nobase64=1"),"https://y.qq.com/",true) {
             Ok(result)=>result,
             Err(error)=>{failure=error;continue;},
@@ -835,15 +906,24 @@ fn request_json(url:&str,referer:&str)->Result<serde_json::Value,FetchError> {
 }
 
 fn request_json_with_retry(url:&str,referer:&str,retry:bool)->Result<serde_json::Value,FetchError> {
+    request_json_until(url,referer,retry,None)
+}
+
+fn request_json_until(url:&str,referer:&str,retry:bool,until:Option<std::time::Instant>)->Result<serde_json::Value,FetchError> {
     let send=||->Result<_,FetchError>{
         let remaining=fast::remaining()?;
+        let mut timeout=remaining.unwrap_or(std::time::Duration::from_secs(5));
+        if let Some(deadline)=until {
+            timeout=timeout.min(deadline.saturating_duration_since(std::time::Instant::now()));
+            if timeout.is_zero(){return Err(FetchError::Unavailable("曲目目录查询已超时".into()));}
+        }
 
         static HTTP:std::sync::OnceLock<ureq::Agent>=std::sync::OnceLock::new();
         let request=if remaining.is_some(){HTTP.get_or_init(ureq::agent).get(url)}else{ureq::get(url)};
         Ok(request.set("User-Agent",concat!("Daozai/",env!("CARGO_PKG_VERSION")," (Windows)"))
             .set("Referer",referer)
             .set("Accept","application/json")
-            .timeout(remaining.unwrap_or(std::time::Duration::from_secs(5))).call())
+            .timeout(timeout).call())
     };
     let mut result=send()?;
     // QQ 的偶发连接超时、网关错误只重试一次；拒绝访问和无歌词不重复请求。
@@ -1248,6 +1328,44 @@ mod tests {
         let rows=serde_json::json!([{"trackName":"Track","artistName":"乙、甲","duration":120,"syncedLyrics":"[00:01.00]正确歌词"}]);
         let (base,worker)=serve(vec![("200 OK",rows.to_string())]);
         assert_eq!(fetch_from(&base,"Track","甲/乙",120.0).unwrap().lines[0].text,"正确歌词");worker.join().unwrap();
+    }
+
+    #[test]
+    fn apple_primary_retries_by_one_name_but_checks_every_credit(){
+        let search=serde_json::json!([
+            {"trackName":"合奏","artistName":"Lead, Wrong","duration":182,"syncedLyrics":"[00:01.0]wrong"},
+            {"trackName":"合奏 (Live)","artistName":"Lead, Guest","duration":182,"syncedLyrics":"[00:01.0]live"},
+            {"trackName":"合奏","artistName":"Guest, Lead","duration":182,"syncedLyrics":"[00:01.0]first\n[00:02.0]second"}
+        ]);
+        let (base,server)=serve(vec![("200 OK","[]".to_owned()),("200 OK",search.to_string())]);
+        let l=catalog::primary(&base,"合奏","Lead & Guest",182.).unwrap();
+        server.join().unwrap();
+        assert!(l.synced && l.lines.len()==2 && l.lines[0].text=="first");
+    }
+
+    #[test]
+    fn apple_qq_metadata_then_synced_fixture_does_not_select_the_first_cover(){
+        let rows=serde_json::json!({"code":0,"data":{"song":{"list":[
+            {"songmid":"notThis","songname":"海面","singer":[{"name":"甲"},{"name":"丙"}],"interval":236},
+            {"songmid":"right","songname":"海面","singer":[{"name":"乙"},{"name":"甲"}],"interval":237}
+        ]}}});
+        let words=serde_json::json!({"code":0,"lyric":"[00:05.0]one\n[00:10.0]two"});
+        let (base,server)=serve(vec![("200 OK",rows.to_string()),("200 OK",words.to_string())]);
+        let candidates=qq_search(&base,"海面","甲 & 乙",236.,true).unwrap();
+        assert_eq!(candidates, vec!["right"]);
+        let l=qq_lyrics(&base,candidates).unwrap();
+        server.join().unwrap();
+        assert!(l.synced);
+        assert_eq!(l.index_at(11.),Some(1));
+    }
+
+    #[test]
+    fn apple_missing_provider_list_does_not_cache_a_miss(){
+        let body=serde_json::json!({"code":200,"result":"unexpected"});
+        let (base,worker)=serve(vec![("200 OK",body.to_string())]);
+        let (result,incomplete)=fetch_with_sources_detail(Some(&base),None,None,"Test","Artist",200.);
+        worker.join().unwrap();
+        assert!(incomplete && matches!(result,Err(FetchError::InvalidResponse(_))));
     }
 
     #[test]

@@ -61,7 +61,9 @@ impl SettingsSearchUi {
                         .map(|n|egui::Id::new(("island-tab",n))).into_iter()
                         .chain([false,true].map(|v|egui::Id::new(("history-arrow",v))))
                         .chain([0usize,1].map(|n|egui::Id::new(("island-settings-layout",n))))
-                        .chain([egui::Id::new("island-layout-toggle")])
+                        .chain((0usize..4).map(|n|egui::Id::new(("island-display",n))))
+                        .chain((0usize..3).map(|n|egui::Id::new(("preview",1_u8,n))))
+                        .chain([egui::Id::new("island-layout-toggle"),egui::Id::new("island-taskbar-drag"),egui::Id::new("island-floating-drag")])
                         .chain([egui::Id::new("island-open-search"),egui::Id::new(("island-hit","时间偏移")),egui::Id::new("island-offset-drag")]){
                         if let Some(r)=ctx.read_response(id){rects.insert(id,r.interact_rect);}
                     }
@@ -201,6 +203,20 @@ fn music_island_settings_appearance_navigation_and_persistence() {
         for (tab,file) in [(crate::extras::SETTINGS_TAB_APPEARANCE,"appearance"),(crate::extras::SETTINGS_TAB_POSITION,"position"),(0,"general")] {
             ui.pref_tab(tab);
             ui.capture(&format!("{file}-{mode}.png"));
+            if tab==crate::extras::SETTINGS_TAB_APPEARANCE {
+                let title="进度条跟随封面";
+                ui.pref_scroll(title);
+                ui.capture(&format!("artwork-switch-{mode}.png"));
+                let player=&ui.h.app.settings.player;
+                let before=(player.album_color,player.progress,player.progress_album_color);
+                for value in [!before.2,before.2] {
+                    let at=ui.pref_toggle(title).center();
+                    ui.click_at(at);
+                    ui.settle_prefs();
+                    let saved=crate::model::Settings::load().player;
+                    assert_eq!((saved.album_color,saved.progress,saved.progress_album_color),(before.0,before.1,value));
+                }
+            }
         }
         ui.pref_scroll(&version);
         assert!(ui.pref_label(&version).is_some(),"about {mode}");
@@ -233,8 +249,7 @@ fn music_island_macos_navigation_search_and_native_settings() {
     prefs.capture("position-taskbar.png");
     click_body(&mut prefs,"顶部");
     assert!(prefs.h.app.settings.dock==crate::model::Dock::Top && !prefs.h.app.settings.in_taskbar());
-    click_body(&mut prefs,"胶囊");
-    assert!(prefs.h.app.settings.island_shape==crate::model::IslandShape::Pill);
+    assert!(prefs.pref_label("胶囊").is_none() && prefs.pref_label("贴边").is_none());
     let nav=|ui:&mut SettingsSearchUi,fwd:bool| {
         // The header belongs to the child viewport. Its hit rectangles are
         // not registered on the root player's egui Context.
@@ -253,6 +268,8 @@ fn music_island_macos_navigation_search_and_native_settings() {
     settle(&mut prefs);
     assert_eq!(prefs.h.app.settings_tab,APPEARANCE);
     assert!(prefs.h.app.settings_search.is_empty());
+    click_body(&mut prefs,"胶囊");
+    assert!(prefs.h.app.settings.island_shape==crate::model::IslandShape::Pill);
     click_body(&mut prefs,"纯白");
     assert!(prefs.h.app.settings.skin==crate::model::Skin::Cream && !prefs.h.app.settings.player.album_color);
     click_body(&mut prefs,"深色");
@@ -415,17 +432,20 @@ fn music_island_album_card_keeps_titles_and_master_actions_apart() {
 }
 
 #[test]
-fn music_island_shapes_pick_a_b_at_native_dpi_and_persist() {
+fn music_island_shapes_move_to_appearance_at_native_dpi_and_persist() {
     use crate::locale::Language::{Chinese,English};
     use crate::settings_theme::SettingsTheme::{Dark,Light};
     use crate::model::{Settings,IslandMusic,IslandShape,Dock};
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     let legacy:IslandMusic=serde_json::from_str(r#"{"bar_width":300}"#).unwrap();
-    assert!(!legacy.round_capsule && legacy.capsule_width()==300);
+    assert_eq!(legacy.capsule_width(),320);
+    let migrated:IslandMusic=serde_json::from_str(r#"{"round_capsule":false,"bar_width":300}"#).unwrap();
+    assert_eq!(migrated.capsule_width(),320);
+    assert!(!migrated.hide_cover && !serde_json::to_string(&migrated).unwrap().contains("round_capsule"));
     for (lang,theme,size,scale,labels,name,on_bar) in [
-        (Chinese,Light,[690,560],1.5,["圆角矩形","圆头"],"appearance-150.png",false),
-        (Chinese,Dark,[690,560],1.25,["圆角矩形","圆头"],"appearance-125.png",true),
-        (English,Light,[600,450],1.0,["Rounded rectangle","Pill"],"appearance-en.png",false)
+        (Chinese,Light,[690,560],1.5,["胶囊","贴边"],"appearance-150.png",false),
+        (Chinese,Dark,[690,560],1.25,["胶囊","嵌入"],"appearance-125.png",true),
+        (English,Light,[600,450],1.0,["Pill","Notch"],"appearance-en.png",false)
     ] {
         let mut prefs=SettingsSearchUi::at_size(lang,theme,size);
         prefs.scale=scale;
@@ -439,19 +459,21 @@ fn music_island_shapes_pick_a_b_at_native_dpi_and_persist() {
         for _ in 0..15 {prefs.frame(vec![]);}
         assert!(prefs.h.app.settings.island_shape==IslandShape::Notch && !prefs.h.app.settings.taskbar_pill);
         assert_eq!(prefs.rendered_scale,scale);
-        for round in [true,false,true] {
-            prefs.pref_scroll(labels[round as usize]);
-            let center=prefs.pref_label(labels[round as usize]).expect("both capsule choices must be reachable");
+        for index in [0,1,0] {
+            prefs.pref_scroll(labels[index]);
+            let center=prefs.pref_label(labels[index]).expect("both shape choices must be reachable");
             prefs.click_at(center);
             for _ in 0..14 {prefs.frame(vec![]);}
             let s=&prefs.h.app.settings;
-            assert_eq!(s.player.round_capsule,round);
+            let pill=index==0;
             assert_eq!(s.player.bar_width,300);
-            assert_eq!(s.player.capsule_width(),if round {320}else{300});
+            assert_eq!(s.player.capsule_width(),320);
             assert_eq!(s.in_taskbar(),on_bar);
-            assert!(if on_bar {s.taskbar_pill}else{s.island_shape==IslandShape::Pill});
+            assert_eq!(if on_bar {s.taskbar_pill}else{s.island_shape==IslandShape::Pill},pill);
             let saved=Settings::load();
-            assert_eq!(saved.player.round_capsule,round);
+            assert_eq!(saved.taskbar_pill,s.taskbar_pill);
+            assert_eq!(saved.island_shape,s.island_shape);
+            assert!(prefs.pref_label("圆角矩形").is_none() && prefs.pref_label("Rounded rectangle").is_none());
             assert_eq!(saved.player.bar_width,300);
         }
         prefs.capture(name);
@@ -469,7 +491,7 @@ fn music_island_settings_navigation_layout_roundtrip() {
     use crate::model::{Settings,IslandMusic};
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     let legacy:IslandMusic=serde_json::from_str(r#"{"round_capsule":true,"bar_width":304}"#).unwrap();
-    assert!(!legacy.settings_sidebar && legacy.round_capsule);
+    assert!(!legacy.settings_sidebar && legacy.capsule_width()==324);
     let tab=|id:usize|egui::Id::new(("island-tab",id));
     let layout=|id:usize|egui::Id::new(("island-settings-layout",id));
     let key=|key,modifiers|egui::Event::Key{key,physical_key:None,pressed:true,repeat:false,modifiers};
@@ -536,7 +558,7 @@ fn music_island_settings_navigation_layout_roundtrip() {
         ui.settle_prefs();
         let restored=Settings::load();
         assert!(!ui.h.app.settings.player.settings_sidebar && !restored.player.settings_sidebar);
-        assert!(restored.dock==dock && restored.player.round_capsule && restored.player.bar_width==304);
+        assert!(restored.dock==dock && restored.player.capsule_width()==324 && restored.player.bar_width==304);
         assert_eq!(ui.h.app.settings_tab,APPEARANCE);
         // Verify the one-click switches, not just the appearance preference.
         ui.pref_tab(1);
@@ -665,3 +687,209 @@ fn music_island_settings_gallery_and_navigation_responsive() {
     }
     crate::locale::set(Chinese);
 }
+
+#[test]
+fn music_island_bold_lyrics_independent_toggle_and_preview() {
+    use crate::locale::Language::{Chinese,English};
+    use crate::settings_theme::SettingsTheme::{Dark,Light};
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    for (lang,theme,label,tag) in [(Chinese,Dark,"歌词加粗","dark"),(English,Light,"Bold lyrics","light")] {
+        let mut ui=SettingsSearchUi::at_size(lang,theme,[690,560]);
+        ui.h.app.settings_tab=1;
+        ui.h.app.settings.player.enabled=true;
+        ui.h.app.settings.player.highlight=false;
+        ui.h.app.settings.island_lyrics=true;
+        ui.settle_prefs();
+        ui.pref_scroll(label);
+        let before=ui.h.app.settings.player.bold_lyrics;
+        for bold in [!before,before] {
+            let at=ui.pref_toggle(label).center();
+            ui.click_at(at);
+            ui.settle_prefs();
+            let player=crate::model::Settings::load().player;
+            assert_eq!(player.bold_lyrics,bold);
+            assert!(!player.highlight);
+            ui.capture(&format!("weight-switch-{tag}-{bold}.png"));
+        }
+    }
+}
+
+#[test]
+fn music_island_auto_sync_toggle_independent_of_highlight_and_manual_value() {
+    use crate::locale::Language::{Chinese,English};
+    use crate::settings_theme::SettingsTheme::{Dark,Light};
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    for (lang,theme,label,time,tag) in [
+        (Chinese,Light,"自动校准歌词","时间偏移","zh"),
+        (English,Dark,"Auto-sync lyrics","Timing offset","en")
+    ] {
+        let mut ui=SettingsSearchUi::at_size(lang,theme,[690,560]);
+        ui.h.app.settings_tab=1;
+        ui.h.app.settings.player.enabled=true;
+        ui.h.app.settings.player.highlight=false;
+        ui.h.app.settings.player.auto_lyric_sync=true;
+        ui.h.app.settings.island_lyrics=true;
+        ui.h.app.settings.lyric_delay_ms=-50;
+        ui.settle_prefs();
+        ui.pref_scroll(time);
+        ui.settle_prefs();
+        for correction in [None,Some(-160),Some(190)] {
+            ui.h.app.ly.sync.correction=correction;
+            ui.settle_prefs();
+            let row=ui.pref_toggle(label);
+            assert!(row.bottom()<ui.pref_label(time).unwrap().y);
+            if let Some(correction)=correction {
+                let number=format!("{:.2}",f64::from(correction.abs())/1000.);
+                assert!(ui.h.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t) if t.galley.text().contains(&number))));
+            }
+            ui.capture(&format!("auto-sync-{tag}-{}.png",correction.unwrap_or(0)));
+        }
+        for on in [false,true] {
+            let at=ui.pref_toggle(label).center();
+            ui.click_at(at);
+            ui.settle_prefs();
+            let settings=crate::model::Settings::load();
+            assert_eq!(settings.player.auto_lyric_sync,on);
+            assert!(!settings.player.highlight);
+            assert_eq!(settings.lyric_delay_ms,-50);
+            if !on {assert_eq!(ui.h.app.lyric_sync_adjustment_ms(),None);}
+        }
+    }
+    crate::locale::set(Chinese);
+}
+
+#[test]
+fn music_island_real_dual_display_map_drags_across_negative_coordinates_and_mixed_dpi(){
+    use crate::display_layout::{Bounds,Display};
+    use crate::model::{Settings,Dock};
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut prefs=SettingsSearchUi::at_size(crate::locale::Language::Chinese,crate::settings_theme::SettingsTheme::Light,[770,625]);
+    let display=|id:&str,primary:bool,b:Bounds,dpi:u32|Display{id:id.into(),label:id.into(),primary,dpi,bounds:b,
+        work:Bounds{bottom:b.bottom-60,..b},auto_bottom:0,refresh_millihertz:60000};
+    let main=Bounds{left:0,top:0,right:2560,bottom:1600};
+    for (b,file) in [
+        (Bounds{left:-1440,top:-320,right:0,bottom:2240},"two-monitors.png"),
+        (Bounds{left:320,top:-1080,right:2240,bottom:0},"stacked-monitors.png")] {
+        prefs.h.app.displays=vec![display("main",true,main,144),display("other",false,b,96)];
+        prefs.h.app.settings.display_id=crate::follow_display::FOLLOW_CURSOR.into();
+        prefs.pref_tab(crate::extras::SETTINGS_TAB_POSITION);
+        prefs.settle_prefs();
+        let one=prefs.pref_hit(egui::Id::new(("island-display",0usize)));
+        let two=prefs.pref_hit(egui::Id::new(("island-display",1usize)));
+        assert!(one.is_positive() && two.is_positive());
+        if b.left<0 {assert!(two.center().x<one.left());}else{assert!(two.center().y<one.top());}
+        let from=one.center_top()+egui::vec2(0.,6.);
+        let dest=two.left_center()+egui::vec2(5.,0.);
+        let press=|pos,pressed|egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
+        prefs.frame(vec![egui::Event::PointerMoved(from),press(from,true)]);
+        prefs.frame(vec![egui::Event::PointerMoved(from+egui::vec2(14.,0.))]);
+        prefs.frame(vec![egui::Event::PointerMoved(dest)]);
+        prefs.frame(vec![egui::Event::PointerMoved(dest),press(dest,false)]);
+        prefs.settle_prefs();
+        assert_eq!(prefs.h.app.settings.display_id,"other");
+        assert_eq!(Settings::load().display_id,"other");
+        assert_eq!(prefs.h.app.settings.dock,Dock::Left);
+        prefs.capture(file);
+        prefs.click_at(one.center_bottom()-egui::vec2(0.,5.));
+        prefs.settle_prefs();
+        let restored=Settings::load();
+        assert!(restored.in_taskbar() && restored.display_id=="main");
+        assert!((restored.taskbar_spot.fraction().unwrap()-0.5).abs()<0.03);
+    }
+}
+
+#[test]
+fn music_island_preview_follows_taskbar_grab_and_cover_setting(){
+    use crate::model::{Settings,Dock,TaskbarSpot};
+    let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    for (theme,size,tag) in [(crate::settings_theme::SettingsTheme::Light,[760,630],"light"),
+            (crate::settings_theme::SettingsTheme::Dark,[600,450],"dark")] {
+        let mut ui=SettingsSearchUi::at_size(crate::locale::Language::Chinese,theme,size);
+        ui.h.app.settings.dock=Dock::Bottom;
+        ui.h.app.settings.taskbar=true;
+        ui.h.app.settings.taskbar_pill=true;
+        ui.h.app.settings.taskbar_spot=TaskbarSpot::Left;
+        ui.h.app.settings.player.hide_cover=false;
+        ui.h.app.settings_tab=crate::extras::SETTINGS_TAB_POSITION;
+        ui.settle_prefs();
+        let id=egui::Id::new("island-taskbar-drag");
+        let start=ui.pref_hit(id).center();
+        ui.click_at(start);
+        ui.settle_prefs();
+        assert!(ui.h.app.settings.taskbar_spot==TaskbarSpot::Left);
+        let down=|pos,pressed|egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE};
+        let grab=start+egui::vec2(10.,0.);
+        let end=grab+egui::vec2(74.,0.);
+        ui.frame(vec![egui::Event::PointerMoved(grab),down(grab,true)]);
+        ui.frame(vec![egui::Event::PointerMoved(grab+egui::vec2(14.,0.))]);
+        ui.frame(vec![egui::Event::PointerMoved(end),down(end,false)]);
+        ui.settle_prefs();
+        let moved=ui.pref_hit(id).center();
+        assert!((moved.x-start.x-74.).abs()<2.,"marker {start:?} -> {moved:?}");
+        assert!(Settings::load().taskbar_spot.fraction().is_some());
+        ui.capture(&format!("taskbar-drag-{tag}.png"));
+        ui.pref_tab(crate::extras::SETTINGS_TAB_APPEARANCE);
+        ui.h.app.settings.player.hide_cover=true;
+        ui.settle_prefs();
+        let y=ui.pref_label("正在播放").unwrap().y;
+        let tint=ui.pref_toggle("进度条跟随封面").center();
+        assert!(y<tint.y && tint.y<size[1] as f32);
+        let before=ui.h.app.settings.player.progress_album_color;
+        ui.click_at(tint);
+        ui.settle_prefs();
+        let s=Settings::load();
+        assert!(s.player.hide_cover && s.player.progress_album_color!=before);
+        assert_eq!(s.taskbar_spot.fraction(),ui.h.app.settings.taskbar_spot.fraction());
+        ui.capture(&format!("appearance-hidden-{tag}.png"));
+    }
+}
+
+#[test]
+fn floating_settings_map_tracks_grip_and_returns_to_the_selected_edge() {
+    use crate::model::{Dock, Settings};
+    let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    for (theme,size,tag) in [(crate::settings_theme::SettingsTheme::Light,[760,630],"light"),
+            (crate::settings_theme::SettingsTheme::Dark,[600,450],"dark")] {
+        let mut ui=SettingsSearchUi::at_size(crate::locale::Language::Chinese,theme,size);
+        ui.h.app.settings.dock=Dock::Top;
+        ui.h.app.settings.taskbar=false;
+        ui.h.app.settings.island_offset=0;
+        let saved=Some([4300,5700]);
+        ui.h.app.settings.player.floating_position=saved;
+        ui.h.app.settings_tab=crate::extras::SETTINGS_TAB_POSITION;
+        ui.settle_prefs();
+        let id=egui::Id::new("island-floating-drag");
+        let start=ui.pref_hit(id).center();
+        let grab=start+egui::vec2(7.,2.);
+        ui.click_at(grab);
+        ui.settle_prefs();
+        assert_eq!(ui.h.app.settings.player.floating_position,saved);
+        let down=|pos,pressed|egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE};
+        let move_by=egui::vec2(24.,-13.);
+        ui.frame(vec![egui::Event::PointerMoved(grab),down(grab,true)]);
+        ui.frame(vec![egui::Event::PointerMoved(grab+move_by*0.5)]);
+        ui.frame(vec![egui::Event::PointerMoved(grab+move_by),down(grab+move_by,false)]);
+        ui.settle_prefs();
+        let moved=ui.pref_hit(id).center();
+        assert!((moved-start-move_by).length()<1.5,"{start:?} -> {moved:?}");
+        assert!(ui.h.app.floating());
+        assert_eq!(Settings::load().player.floating_position,ui.h.app.settings.player.floating_position);
+        ui.capture(&format!("floating-position-{tag}.png"));
+        for (n,dock,bar) in [(0_usize,Dock::Top,false),(1,Dock::Bottom,false),(2,Dock::Bottom,true)] {
+            ui.h.app.settings.dock=Dock::Top;
+            ui.h.app.settings.taskbar=false;
+            ui.h.app.settings.player.floating_position=saved;
+            ui.settle_prefs();
+            assert!(ui.h.app.floating());
+            let at=ui.pref_hit(egui::Id::new(("preview",1_u8,n))).center();
+            ui.click_at(at);
+            ui.settle_prefs();
+            assert!(!ui.h.app.floating() && ui.h.app.settings.dock==dock);
+            assert_eq!(ui.h.app.settings.in_taskbar(),bar);
+            assert!(Settings::load().player.floating_position.is_none());
+        }
+    }
+}
+
+#[path = "music_source_ui_tests.rs"]
+mod music_sources;

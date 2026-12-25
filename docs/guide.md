@@ -1,34 +1,22 @@
-# 使用说明
+# 使用说明 · Guide
 
-[界面预览](screens.md) · [版本记录](../CHANGELOG.md) · [本地构建](build.md)
+[界面预览 · Gallery](screens.md)　[版本记录 · Releases](../CHANGELOG.md)　[本地构建 · Build](build.md)
 
-## 日常使用
+| 操作 | 中文 | English |
+| --- | --- | --- |
+| 播放 · Play | 在 Apple Music、网易云音乐、QQ 音乐或 Spotify 开始播放。 | Start a song in Apple Music, NetEase Cloud Music, QQ Music or Spotify. |
+| 识别 · Detection | 打开「设置 → 音乐与歌词」查看已识别的播放器，也可手动选择程序。 | See detected players in Settings → Music & Lyrics, or select an app manually. |
+| 间奏 · Interludes | 歌词间隙显示当前播放器的声纹，可用性取决于音频输出设备。 | A live waveform appears between verses when the output device reports the player’s audio level. |
+| 重听 · Replay | 点击歌词跳到这一句。多行模式下用滚轮浏览。 | Click a lyric to replay that line. Scroll through the song in multiline mode. |
+| 展开 · Expand | 单击封面保持展开，再点一次解除。点击歌名回到播放器。 | Click the cover to pin or unpin the player. Click the title to return to the music app. |
+| 全屏 · Full screen | 双击展开后的封面进入全屏，按 Esc 返回。 | Double-click the expanded cover to go full screen. Press Esc to return. |
+| 位置 · Position | 右键取消位置固定，拖到桌面、屏幕边缘或任务栏。 | Right-click to unlock the position. Drag to the desktop, a screen edge or the taskbar. |
+| 校准 · Timing | 在「设置 → 音乐与歌词」开启自动校准或微调时间偏移。 | Open Settings → Music & Lyrics for automatic sync or manual timing adjustments. |
 
-- **看词**　默认显示一句。右键选择「开启多行歌词」，就能看到上下两句。支持逐字高亮和点击同步歌词跳转。
-- **听歌**　点封面保持展开，再点一次解除。点歌名回到播放器。切歌、拖进度、调音量都能在岛上完成。
-- **靠边放**　右键取消固定，拖到屏幕四边或任务栏。放进任务栏后，胶囊留在原位，歌词卡片从上方展开。
-- **收起来**　暂停后只留一个小时钟。没有托盘图标，右键就能设置或退出。
+歌词和跳转功能取决于歌曲与播放器。查询歌词或封面时，应用可能向音乐服务发送歌名和歌手信息。设置和缓存保存在本机。
 
-![任务栏保留胶囊，上方显示歌词卡片](images/taskbar-dual.png)
+Lyrics and seeking depend on the track and player. Lyrics and cover searches may send track and artist names to music services. Settings and caches stay on your PC.
 
-## 常见问题
+[Windows x64 安装包 · Installer](https://github.com/hankxu118/Dynamic-Island/releases/latest)　未签名，可核对 SHA-256。Unsigned, with a SHA-256 checksum.
 
-**能配合哪些播放器？**
-
-先用 Apple Music、网易云音乐、QQ 音乐或 Spotify 开始播放。识别和控制取决于播放器向 Windows 提供的媒体信息。部分歌曲可能没有同步歌词，部分播放器可能不支持跳转。
-
-**歌词快了或慢了？**
-
-右键打开「设置 → 音乐与歌词 → 时间偏移」。默认提前 0.35 秒。歌词慢了就调大，快了就调小。设为 0.00 秒即可取消补偿。所有播放器共用这个值。
-
-**如何改外观？**
-
-「外形」里可以切换圆角矩形和圆头胶囊，选择跟随封面、纯黑或纯白。设置窗口支持顶部导航和左侧栏，保留 Windows 窗口按钮。
-
-## 安装与隐私
-
-安装包适用于 Windows x64，尚未签名。可在发布页核对 SHA-256。旧版「灵动岛」用户请先关闭旧自启、退出并卸载旧程序，再安装新版。沿用原配置目录，避免和原版岛仔同时运行。
-
-歌曲信息来自本机播放器。匹配歌词和补充封面时，应用可能向在线音乐服务查询歌名、歌手等信息。设置和缓存保存在本机。
-
-独立开发，与 Apple 无隶属关系。[MIT 许可证](../LICENSE) · [第三方声明](../THIRD_PARTY_NOTICES.txt)
+[MIT](../LICENSE)　[第三方声明 · Third-party notices](../THIRD_PARTY_NOTICES.txt)

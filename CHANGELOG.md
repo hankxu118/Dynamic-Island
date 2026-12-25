@@ -1,12 +1,17 @@
-# 更新记录
+# 版本记录 · Releases
 
-## Dynamic Island 2.2.6（Windows x64）
+## [2.4.4](https://github.com/hankxu118/Dynamic-Island/releases/tag/v2.4.4) · Windows x64
 
-2.x 最终版，专注音乐。
+- 自动识别常用音乐播放器，也可以手动添加。
+- 歌词逐字高亮，支持时间校准和点击重听。间奏时，声纹跟随播放器的音量起伏。
+- 放在任务栏、贴边或自由悬浮。双击展开的封面进入全屏。
 
-- 修复切换应用后普通窗口可能盖住灵动岛的问题。检测到遮挡才恢复层级，不抢输入焦点。全屏隐藏、会议工具栏避让与任务栏模式仍按原设置工作。
-- 听歌时显示同步歌词，暂停后收成小时钟。支持单行与多行歌词、两种胶囊、贴边或任务栏停靠，以及顶栏和侧栏设置。
-- 移除 AI 命令、答题卡、额度服务、协议适配器及相关脚本和图标。
-- 旧版「灵动岛」用户请先关闭旧版自启、退出并卸载旧程序，再安装 Dynamic Island。新版使用独立安装目录，沿用原音乐设置。
+- Discover music apps automatically or add a player yourself.
+- Follow word-by-word lyrics, fine-tune the timing and click a line to replay it. A live waveform fills the gaps between verses.
+- Keep the player in the taskbar, dock it to an edge or float it on your desktop. Double-click the expanded cover for full screen.
 
-岛仔 v0.6.80 · Melos v2.0.20
+## [2.2.6](https://github.com/hankxu118/Dynamic-Island/releases/tag/v2.2.6) · Windows x64
+
+同步歌词、播放控制和暂停时钟。支持单行、多行及两种胶囊外形。
+
+Synced lyrics, playback controls and a clock when paused. Choose one or more lines and two capsule shapes.

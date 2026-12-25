@@ -1,8 +1,15 @@
 //! 系统媒体会话（SMTC）读取：Windows 10/11 的“正在播放”。
 //! 与原工具使用同一套 API（GlobalSystemMediaTransportControlsSessionManager）。
 
+#[path="music_sources.rs"]
+mod music_sources;
+use music_sources::Sources;
+
 #[path="apple_music.rs"]
 pub(crate) mod apple_music;
+#[cfg(windows)]
+#[path="apple_clock.rs"]
+mod apple_clock;
 #[path="artwork_quality.rs"]
 mod artwork_quality;
 #[cfg(windows)]
@@ -30,6 +37,9 @@ mod kugou_control;
 #[path="player_seek.rs"]
 mod player_seek;
 #[cfg(windows)]
+#[path="netease_seek.rs"]
+mod netease_seek;
+#[cfg(windows)]
 #[path="player_process.rs"]
 pub(crate) mod player_process;
 #[cfg(windows)]
@@ -47,6 +57,8 @@ mod music_gaps;
 #[path="cover_search.rs"]
 mod cover_search;
 
+#[path="seek_feedback.rs"]
+mod seek_feedback;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -69,6 +81,8 @@ pub struct NowPlaying {
     pub position: f64,
     /// 播放位置的采样时刻，避免封面读取和线程交接消耗歌词提前量。
     pub sampled_at: Option<std::time::Instant>,
+    /// A stale or repeated observation cannot project beyond this time.
+    pub projection_limit: Option<f64>,
     /// 播放事件的 UTC 毫秒，用于比较系统会话与本机日志的新旧。
     pub event_time_ms: Option<u64>,
     pub duration: f64,
@@ -79,6 +93,11 @@ pub struct NowPlaying {
 }
 
 impl NowPlaying {
+    pub(crate) fn projected(&self,elapsed:f64)->f64 {
+        let pos=self.position+if self.playing{elapsed.max(0.)}else{0.};
+        self.projection_limit.map_or(pos,|limit|pos.min(limit))
+    }
+
     pub fn kind(&self)->MediaKind {
         if self.title.trim().is_empty(){return MediaKind::Unknown;}
         if self.playback_type==MediaKind::Video {return MediaKind::Video;}
@@ -109,9 +128,7 @@ impl NowPlaying {
     }
 
     pub(crate) fn browser_source(&self)->bool {
-        let source=self.source.to_ascii_lowercase();
-        matches!(source.strip_suffix(".exe").unwrap_or(&source),
-            "msedge"|"chrome"|"firefox"|"mozilla.firefox"|"brave"|"opera"|"operastable"|"vivaldi")
+        music_sources::browser(&self.source)
     }
 }
 
@@ -200,13 +217,15 @@ impl TrackArtwork {
 #[derive(Default)]
 struct ArtworkCache {
     track_art: TrackArtwork,
-    browser_audio: bool,
+    sources: Arc<Sources>,
     #[cfg(windows)]
     kugou:kugou_metadata::Cache,
     #[cfg(windows)]
     kugou_timeline:KugouTimeline,
     #[cfg(windows)]
     system:Option<(SystemSample,std::time::Instant)>,
+    #[cfg(windows)]
+    apple_clock:apple_clock::Clock,
     #[cfg(windows)]
     manager:Option<windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager>,
     /// 系统事件通知与当前登记状态。
@@ -227,19 +246,22 @@ impl ArtworkCache {
         let worker=self.worker.take();let pending=self.pending;
         #[cfg(windows)] let (manager,events)=if keep_manager{(self.manager.take(),self.events.take())}else{(None,None)};
         #[cfg(not(windows))] let _=keep_manager;
-        *self=Self{worker,pending,..Default::default()};
+        *self=Self{worker,pending,sources:self.sources.clone(),..Default::default()};
         #[cfg(windows)] {self.manager=manager;self.events=events;}
     }
     #[cfg(windows)]
     fn system_result(&mut self,result:Result<Option<SystemSample>,()>,now:std::time::Instant)->Option<NowPlaying>{
         match result {
             Ok(Some(mut sample))=>{
-                if let Some((previous,_))=&self.system {sample.continue_timeline(previous);}
+                let previous=self.system.as_ref().map(|(sample,_)|sample);
+                if !self.apple_clock.apply(&mut sample,previous) {
+                    if let Some(p)=previous {sample.continue_timeline(p);}
+                }
                 let media=sample.media.clone();
                 self.system=Some((sample,now));
                 Some(media)
             }
-            Ok(None)=>{self.system=None;None}
+            Ok(None)=>{self.apple_clock=Default::default();self.system=None;None}
             Err(())=>self.system.as_ref().filter(|(_,at)|now.duration_since(*at)<=Duration::from_secs(2)).map(|(sample,_)|sample.media.clone()),
         }
     }
@@ -585,12 +607,16 @@ fn query_system(artwork:&mut ArtworkCache) -> Result<Option<SystemSample>,()> {
     let mut sessions=current.iter().cloned().collect::<Vec<_>>();
     let all=mgr.GetSessions().map_err(|_|{artwork.manager=None;artwork.events=None;})?;
     for session in all{if !sessions.contains(&session){sessions.push(session);}}
+    // The global manager reports IDs for all sessions. Only subscribe to and
+    // inspect selected music sources, even if another app is the current one.
+    sessions.retain(|session|session.SourceAppUserModelId().ok()
+        .is_some_and(|id|artwork.sources.allows(&id.to_string())));
     artwork.events.get_or_insert_with(MediaEvents::new).sync(&mgr,&sessions);
     if sessions.is_empty(){return Ok(None);}
-    // 先比较全部会话；视频不能遮挡音乐，封面只为最终选中的会话读取。
+    // 仅比较允许的会话，封面只为最终选中的播放器读取。
     let previous=artwork.system.as_ref().map(|(sample,_)|sample.media.source.clone());
     let mut unreadable_previous=false;
-    let browser_audio=artwork.browser_audio;
+    let browser_audio=artwork.sources.browser;
     let (session,mut sample)=sessions.iter().filter_map(|session|{
         let media=read_session(session,artwork);
         if media.is_none() && session.SourceAppUserModelId().ok().is_some_and(|id|previous.as_deref()==Some(id.to_string().as_str())){unreadable_previous=true;}
@@ -687,7 +713,8 @@ fn kugou_track_change_rejects_the_previous_timeline_and_accepts_a_new_position()
 
 #[cfg(windows)]
 fn read_session(session:&windows::Media::Control::GlobalSystemMediaTransportControlsSession,artwork:&mut ArtworkCache)->Option<SystemSample>{
-    let source=media_text(session.SourceAppUserModelId())?;
+    let source=session.SourceAppUserModelId().ok()?.to_string();
+    if !artwork.sources.allows(&source){return None;}
     let props=media_result_for(&crate::resources::ASYNC,&source,||session.TryGetMediaPropertiesAsync()).ok()?;
     let title = media_text(props.Title())?;
     let mut artist = media_text(props.Artist())?;
@@ -700,8 +727,12 @@ fn read_session(session:&windows::Media::Control::GlobalSystemMediaTransportCont
     let mut sampled_at=None;
     let mut event_time_ms=None;
     let mut raw_position=None;
+    let mut normal_rate=true;
     let mut playback_type=props.PlaybackType().ok().and_then(|kind|kind.Value().ok());
     if let Ok(info) = session.GetPlaybackInfo() {
+        if apple_music::is_source(&source) {
+            normal_rate=info.PlaybackRate().ok().and_then(|v|v.Value().ok()).is_none_or(|v|(v-1.).abs()<0.001);
+        }
         let info_type=info.PlaybackType().ok().and_then(|kind|kind.Value().ok());
         if playback_type.is_none() || info_type.is_some_and(|kind|kind.0==2){playback_type=info_type;}
         if let Ok(status) = info.PlaybackStatus() {
@@ -768,8 +799,9 @@ fn read_session(session:&windows::Media::Control::GlobalSystemMediaTransportCont
         (artist,album)=apple_music::metadata(artist,album);
     }
     if !has_position{sampled_at=None;}
+    if !normal_rate {raw_position=None;}
     let playback_type=match playback_type.map(|kind|kind.0){Some(1)=>MediaKind::Music,Some(2)=>MediaKind::Video,_=>MediaKind::Unknown};
-    let media=NowPlaying { title, artist, album, source, song_id:None, playing, position, sampled_at, event_time_ms, duration, artwork:None, playback_type, volume:None };
+    let media=NowPlaying { title, artist, album, source, song_id:None, playing, position, sampled_at, event_time_ms, duration, artwork:None, playback_type, volume:None, projection_limit:None };
     Some(SystemSample{media,raw_position})
 }
 
@@ -789,18 +821,25 @@ pub enum Transport {
     SetMute(bool),
 }
 
-type ControlRequest=(Transport,String,std::time::Instant,Option<std::sync::mpsc::SyncSender<bool>>);
-pub struct ControlWorker {requests:std::sync::mpsc::SyncSender<ControlRequest>}
+type ControlRequest=(Transport,String,std::time::Instant,Option<std::sync::mpsc::SyncSender<bool>>,Option<Box<seek_feedback::Watch>>);
+pub struct ControlWorker {
+    requests:std::sync::mpsc::SyncSender<ControlRequest>,
+    seek_generation:Arc<std::sync::atomic::AtomicU64>,
+}
 impl ControlWorker {
     pub fn start(ctx:eframe::egui::Context)->Option<Self>{
-        Self::start_with(ctx,|command,source|match command{
-            Transport::Seek(seconds)=>seek(seconds,source),
+        Self::start_handler(ctx,|command,source,watch|match command{
+            Transport::Seek(seconds)=>seek_checked(seconds,source,watch),
             Transport::SetVolume(percent)=>crate::music_volume::set_volume(source,percent),
             Transport::SetMute(muted)=>crate::music_volume::set_mute(source,muted),
             _=>{control(command,source);true}
         })
     }
+    #[cfg(test)]
     fn start_with(ctx:eframe::egui::Context,handle:impl Fn(Transport,&str)->bool+Send+'static)->Option<Self>{
+        Self::start_handler(ctx,move|command,source,_|handle(command,source))
+    }
+    fn start_handler(ctx:eframe::egui::Context,handle:impl Fn(Transport,&str,Option<&seek_feedback::Watch>)->bool+Send+'static)->Option<Self>{
         let (requests,rx)=std::sync::mpsc::sync_channel::<ControlRequest>(8);
         crate::resources::CONTROL.spawn(move||{
             let _apartment=init_winrt();
@@ -809,21 +848,32 @@ impl ControlWorker {
                 let mut batch=vec![first];
                 while let Ok(next)=rx.try_recv(){batch.push(next);}
                 let mut batch=batch.into_iter().peekable();
-                while let Some((command,source,created,result))=batch.next(){
+                while let Some((command,source,created,result,watch))=batch.next(){
                     let superseded=batch.peek().is_some_and(|next|next.1==source && matches!((command,next.0),
                         (Transport::Seek(_),Transport::Seek(_)) | (Transport::SetVolume(_),Transport::SetVolume(_))));
                     let success=if superseded {false}
                         else if created.elapsed()>Duration::from_secs(5){crate::resources::CONTROL_DROPPED.fetch_add(1,std::sync::atomic::Ordering::Relaxed);false}
-                        else{handle(command,&source)};
+                        else if watch.as_ref().is_some_and(|w|!w.current()) {false}
+                        else{handle(command,&source,watch.as_deref())};
                     if let Some(tx)=result{let _=tx.try_send(success);ctx.request_repaint();}
                 }
             }
         })?;
-        Some(Self{requests})
+        Some(Self{requests,seek_generation:Arc::new(std::sync::atomic::AtomicU64::new(0))})
+    }
+    pub fn submit_for_media(&self,command:Transport,view:&NowPlaying,clock:Shared)->Result<Option<std::sync::mpsc::Receiver<bool>>,()>{
+        let watch=if matches!(command,Transport::Seek(_)) {
+            let token=self.seek_generation.fetch_add(1,std::sync::atomic::Ordering::AcqRel).wrapping_add(1);
+            Some(Box::new(seek_feedback::Watch::new(view,clock,self.seek_generation.clone(),token)))
+        } else {None};
+        self.enqueue(command,view.source.clone(),watch)
     }
     pub fn submit(&self,command:Transport,source:String)->Result<Option<std::sync::mpsc::Receiver<bool>>,()>{
+        self.enqueue(command,source,None)
+    }
+    fn enqueue(&self,command:Transport,source:String,watch:Option<Box<seek_feedback::Watch>>)->Result<Option<std::sync::mpsc::Receiver<bool>>,()>{
         let (result,receiver)=if matches!(command,Transport::Seek(_)|Transport::SetVolume(_)|Transport::SetMute(_)){let (tx,rx)=std::sync::mpsc::sync_channel(1);(Some(tx),Some(rx))}else{(None,None)};
-        self.requests.try_send((command,source,std::time::Instant::now(),result)).map_err(|_|{crate::resources::CONTROL_DROPPED.fetch_add(1,std::sync::atomic::Ordering::Relaxed);})?;
+        self.requests.try_send((command,source,std::time::Instant::now(),result,watch)).map_err(|_|{crate::resources::CONTROL_DROPPED.fetch_add(1,std::sync::atomic::Ordering::Relaxed);})?;
         Ok(receiver)
     }
 }
@@ -873,7 +923,12 @@ fn qq_seek_command(seconds:f64)->bool{
 
 /// 跳转在工作线程执行；专用回退必须回读实际位置，避免播放器接口假成功。
 #[cfg(windows)]
-pub fn seek(seconds:f64,source:&str)->bool {
+pub fn seek(seconds:f64,source:&str)->bool {seek_checked(seconds,source,None)}
+#[cfg(not(windows))]
+fn seek_checked(_:f64,_:&str,_:Option<&seek_feedback::Watch>)->bool {false}
+
+#[cfg(windows)]
+fn seek_checked(seconds:f64,source:&str,watch:Option<&seek_feedback::Watch>)->bool {
     if !seconds.is_finite() || seconds<0.0{return false;}
     static LOCK:Mutex<()>=Mutex::new(());
     let Ok(_lock)=LOCK.lock()else{return false;};
@@ -883,6 +938,7 @@ pub fn seek(seconds:f64,source:&str)->bool {
     use windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager as Manager;
     let session=media_result(Manager::RequestAsync).and_then(|mgr|mgr.GetSessions().ok())
         .and_then(|sessions|sessions.into_iter().find(|s|s.SourceAppUserModelId().ok().is_some_and(|id|id.to_string().eq_ignore_ascii_case(source))));
+    if watch.is_some_and(|w|!w.current()) {return false;}
     if apple_music::is_source(source){return session.as_ref().is_some_and(|session|seek_apple(session,source,seconds));}
     let native=is_qqmusic(source);
     let timeline=||->Option<(f64,f64)>{
@@ -893,6 +949,10 @@ pub fn seek(seconds:f64,source:&str)->bool {
     let target=if duration>0.0{seconds.min(duration)}else{seconds};
     let enabled=session.as_ref().and_then(|s|s.GetPlaybackInfo().ok()).and_then(|i|i.Controls().ok())
         .and_then(|c|c.IsPlaybackPositionEnabled().ok()).unwrap_or(false);
+    if source.eq_ignore_ascii_case("cloudmusic.exe") {
+        let system=||enabled && session.as_ref().and_then(|s|media_result(||s.TryChangePlaybackPositionAsync((target*10_000_000.0)as i64)))==Some(true);
+        return if let Some(watch)=watch {watch.netease(target,system)} else {system()};
+    }
     let paused_qq=native && session.as_ref().and_then(|s|s.GetPlaybackInfo().ok())
         .and_then(|info|info.PlaybackStatus().ok()).is_some_and(|status|status!=windows::Media::Control::GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing);
     let accepted=(!(native || kugou) || enabled) && session.as_ref().and_then(|s|media_result(||s.TryChangePlaybackPositionAsync((target*10_000_000.0)as i64)))==Some(true);
@@ -1023,7 +1083,7 @@ fn init_winrt() {}
 struct PlaybackClock { previous: Option<NowPlaying> }
 impl PlaybackClock {
     fn update(&mut self, media: &mut NowPlaying) {
-        if !media.is_music() || media.sampled_at.is_none() {
+        if !media.is_music() || media.sampled_at.is_none() || media.projection_limit.is_some() {
             self.previous=None;
             return;
         }
@@ -1141,7 +1201,7 @@ impl MediaMemory {
 }
 
 pub struct Poller {
-    browser_audio:Arc<std::sync::atomic::AtomicBool>,
+    sources:Arc<Mutex<Arc<Sources>>>,
     enabled:Arc<std::sync::atomic::AtomicBool>,stop:Arc<std::sync::atomic::AtomicBool>,worker:Option<std::thread::JoinHandle<()>>,
     interval_ms:Arc<std::sync::atomic::AtomicU32>,
 }
@@ -1154,10 +1214,18 @@ pub const POLL_BACKGROUND:Duration=Duration::from_millis(1000);
 /// 没有任何播放器在放时，按请求间隔的 4 倍再放慢，限制在 1～2 秒。
 fn idle_interval(requested:u32)->u32{requested.saturating_mul(4).clamp(1000,2000)}
 impl Poller {
+    /// Update both settings together so the worker never sees an intermediate policy.
+    pub fn set_sources(&self,browser:bool,manual:&[(String,String)]) {
+        let mut prefs=self.sources.lock().unwrap_or_else(|e|e.into_inner());
+        if prefs.browser==browser && prefs.manual==manual {return;}
+        *prefs=Arc::new(Sources{browser,manual:manual.to_vec()});
+        if let Some(worker)=&self.worker {worker.thread().unpark();}
+    }
     pub fn set_browser_audio(&self,on:bool) {
-        if self.browser_audio.swap(on,std::sync::atomic::Ordering::Relaxed)!=on {
-            if let Some(worker)=&self.worker {worker.thread().unpark();}
-        }
+        let mut prefs=self.sources.lock().unwrap_or_else(|e|e.into_inner());
+        if prefs.browser==on {return;}
+        Arc::make_mut(&mut *prefs).browser=on;
+        if let Some(worker)=&self.worker {worker.thread().unpark();}
     }
     pub fn store(&self,enabled:bool,order:std::sync::atomic::Ordering){
         if self.enabled.load(std::sync::atomic::Ordering::Relaxed)!=enabled {
@@ -1181,9 +1249,20 @@ impl Drop for Poller {
 
 /// 后台线程：刷新正在播放；持有者销毁后停止，不在界面线程等待 COM 返回。
 pub fn spawn_poller(state: Shared,ctx:eframe::egui::Context)->Poller {
-    let browser_audio=Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let browser_pref=browser_audio.clone();
-    let enabled=Arc::new(std::sync::atomic::AtomicBool::new(true));
+    start_poller(state,ctx,true,Sources::default())
+}
+
+/// Apply the user's music switch before the worker can perform its first query.
+pub fn spawn_configured_poller(state:Shared,ctx:eframe::egui::Context,settings:&crate::model::Settings)->Poller {
+    start_poller(state,ctx,settings.player.enabled,Sources{
+        browser:settings.browser_audio,manual:settings.music_apps.clone()
+    })
+}
+
+fn start_poller(state:Shared,ctx:eframe::egui::Context,on:bool,initial:Sources)->Poller {
+    let sources=Arc::new(Mutex::new(Arc::new(initial)));
+    let source_pref=sources.clone();
+    let enabled=Arc::new(std::sync::atomic::AtomicBool::new(on));
     let active=enabled.clone();
     let stop=Arc::new(std::sync::atomic::AtomicBool::new(false));let stopped=stop.clone();
     let interval_ms=Arc::new(std::sync::atomic::AtomicU32::new(POLL_FAST.as_millis() as u32));let requested=interval_ms.clone();
@@ -1226,9 +1305,23 @@ pub fn spawn_poller(state: Shared,ctx:eframe::egui::Context)->Poller {
                 }
                 continue;
             }
-            let include_web=browser_pref.load(std::sync::atomic::Ordering::Relaxed);
-            artwork.browser_audio=include_web;
+            let prefs=source_pref.lock().unwrap_or_else(|e|e.into_inner()).clone();
+            let include_web=prefs.browser;
+            if !Arc::ptr_eq(&prefs,&artwork.sources) {
+                // Drop old subscriptions and the two-second metadata fallback on
+                // revocation. Do not let a disabled source reappear on a timeout.
+                artwork.clear(false);
+                artwork.sources=prefs;
+                if !selected_source.is_empty() && !artwork.sources.allows(&selected_source) {
+                    selected_source.clear();
+                    playback_clock=PlaybackClock::default();
+                    volume=crate::music_volume::Reader::default();
+                }
+                memory.last=memory.last.take().filter(|(old,_)|artwork.sources.allows(&old.source));
+            }
             let system=query(&mut artwork);
+            if !active.load(std::sync::atomic::Ordering::Acquire)
+                || !Arc::ptr_eq(&artwork.sources,&source_pref.lock().unwrap_or_else(|e|e.into_inner())) {continue;}
             #[cfg(windows)]
             let native=netease.poll().into_iter().chain(bodian.poll()).chain(kuwo.poll()).min_by_key(media_rank);
             #[cfg(windows)]
@@ -1279,7 +1372,7 @@ pub fn spawn_poller(state: Shared,ctx:eframe::egui::Context)->Poller {
             std::thread::park_timeout(Duration::from_millis(wait.into()));
         }
     });
-    Poller{enabled,stop,worker,interval_ms,browser_audio}
+    Poller{enabled,stop,worker,interval_ms,sources}
 }
 
 #[cfg(test)]
@@ -1311,6 +1404,33 @@ mod tests {
         let until=std::time::Instant::now()+Duration::from_secs(5);
         while lane.active()>0 && std::time::Instant::now()<until{std::thread::sleep(Duration::from_millis(5));}
         assert_eq!(lane.active(),0,"{} 名额被其他测试长期占用",lane.name);
+    }
+
+    #[test]
+    fn guarded_island_seek_cannot_reach_the_next_song() {
+        let _serial=CONTROL_TESTS.lock().unwrap_or_else(|e|e.into_inner());
+        wait_lane_idle(&crate::resources::CONTROL);
+        let (entered,started)=std::sync::mpsc::channel();
+        let (release,wait)=std::sync::mpsc::channel::<()>();
+        let (record,invocations)=std::sync::mpsc::channel();
+        let worker=ControlWorker::start_with(eframe::egui::Context::default(),move|command,source|{
+            if command==Transport::Toggle {let _=entered.send(());let _=wait.recv();}
+            else {let _=record.send((command,source.to_owned()));}
+            true
+        }).unwrap();
+        let mut current=NowPlaying{title:"模拟".into(),song_id:Some(8),position:2.,duration:100.,source:"cloudmusic.exe".into(),..NowPlaying::default()};
+        let live=Arc::new(Mutex::new(current.clone()));
+        worker.submit(Transport::Toggle,current.source.clone()).unwrap();
+        started.recv_timeout(Duration::from_secs(2)).unwrap();
+        let old=worker.submit_for_media(Transport::Seek(50.),&current,live.clone()).unwrap().unwrap();
+        current.song_id=Some(17);
+        *live.lock().unwrap()=current.clone();
+        drop(release);
+        assert!(!old.recv_timeout(Duration::from_secs(2)).unwrap());
+        assert!(invocations.try_recv().is_err());
+        let next=worker.submit_for_media(Transport::Seek(14.),&current,live).unwrap().unwrap();
+        assert!(next.recv_timeout(Duration::from_secs(2)).unwrap());
+        assert_eq!(invocations.recv_timeout(Duration::from_secs(2)).unwrap(),(Transport::Seek(14.),current.source));
     }
 
     #[test]
@@ -1380,7 +1500,7 @@ mod tests {
             while !active.load(Ordering::Acquire){std::thread::park();}
             tx.send(()).unwrap();
         });
-        let poller=Poller{enabled,worker:Some(worker),browser_audio:Arc::new(AtomicBool::new(false)),
+        let poller=Poller{enabled,worker:Some(worker),sources:Default::default(),
             stop:Arc::new(AtomicBool::new(false)),interval_ms:Arc::new(AtomicU32::new(1000))};
         poller.store(false,Ordering::Relaxed);
         assert!(rx.recv_timeout(Duration::from_millis(25)).is_err());

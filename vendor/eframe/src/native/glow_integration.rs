@@ -41,6 +41,75 @@ use super::{
     winit_integration::{create_egui_context, EventResult, UserEvent, WinitApp},
 };
 
+/// Only the root window can opt into a physical, top-left-origin subregion.
+/// Read our own rendered back buffer before swapping. Never change GL state.
+#[cfg(all(windows, feature = "wgpu"))]
+#[allow(unsafe_code)]
+fn read_root_region(
+    gl: &glow::Context,
+    surface: [u32; 2],
+    region: egui_wgpu::capture::ReadbackRegion,
+) -> Option<egui::ColorImage> {
+    use glow::HasContext as _;
+    if region.surface != surface
+        || region.size.contains(&0)
+        || surface.iter().any(|&v| v > i32::MAX as u32)
+        || gl.version().is_embedded
+        || gl.version().major < 3
+    {
+        return None;
+    }
+    let [x, y] = region.origin;
+    let [w, h] = region.size;
+    if x.checked_add(w)? > surface[0] || y.checked_add(h)? > surface[1] {
+        return None;
+    }
+    let stride = (w as usize).checked_mul(4)?;
+    let rows = h as usize;
+    let len = stride.checked_mul(rows)?;
+    if len > isize::MAX as usize {
+        return None;
+    }
+    // SAFETY: current window context and tightly packed RGBA8 destination.
+    // Reject nonstandard pixel-store state instead of writing padded rows.
+    unsafe {
+        if gl.get_error() != glow::NO_ERROR {
+            return None;
+        }
+        let align = gl.get_parameter_i32(glow::PACK_ALIGNMENT);
+        let packed = matches!(align, 1 | 2 | 4 | 8)
+            && stride % align as usize == 0
+            && gl.get_parameter_i32(glow::PIXEL_PACK_BUFFER_BINDING) == 0
+            && gl.get_parameter_i32(glow::PACK_ROW_LENGTH) == 0
+            && gl.get_parameter_i32(glow::PACK_SKIP_ROWS) == 0
+            && gl.get_parameter_i32(glow::PACK_SKIP_PIXELS) == 0
+            && gl.get_parameter_i32(glow::READ_FRAMEBUFFER_BINDING) == 0;
+        if gl.get_error() != glow::NO_ERROR || !packed {
+            return None;
+        }
+        let mut image = egui::ColorImage::new([w as usize, rows], egui::Color32::TRANSPARENT);
+        let pixels = image.as_raw_mut();
+        debug_assert_eq!(pixels.len(), len);
+        gl.read_pixels(
+            x as i32,
+            (surface[1] - y - h) as i32,
+            w as i32,
+            h as i32,
+            glow::RGBA,
+            glow::UNSIGNED_BYTE,
+            glow::PixelPackData::Slice(Some(pixels)),
+        );
+        if gl.get_error() != glow::NO_ERROR {
+            return None;
+        }
+        for i in 0..rows / 2 {
+            let (top, bottom) = pixels.split_at_mut((rows - 1 - i) * stride);
+            top[i * stride..(i + 1) * stride].swap_with_slice(&mut bottom[..stride]);
+        }
+        Some(image)
+    }
+}
+
 // ----------------------------------------------------------------------------
 // Types:
 
@@ -714,6 +783,26 @@ impl GlowWinitRunning<'_> {
             for action in viewport.actions_requested.drain() {
                 match action {
                     ActionRequested::Screenshot(user_data) => {
+                        #[cfg(all(windows, feature = "wgpu"))]
+                        let (screenshot, user_data) = {
+                            let region = user_data
+                                .data
+                                .as_ref()
+                                .filter(|_| viewport_id == ViewportId::ROOT)
+                                .and_then(|tag| tag.downcast_ref::<egui_wgpu::capture::ReadbackRegion>())
+                                .copied();
+                            if let Some(region) = region {
+                                match read_root_region(painter.gl(), screen_size_in_pixels, region) {
+                                    Some(image) => (image, user_data),
+                                    // A surface resize can race the request. A full image must
+                                    // never carry an obsolete subregion origin.
+                                    None => (painter.read_screen_rgba(screen_size_in_pixels), egui::UserData::default()),
+                                }
+                            } else {
+                                (painter.read_screen_rgba(screen_size_in_pixels), user_data)
+                            }
+                        };
+                        #[cfg(not(all(windows, feature = "wgpu")))]
                         let screenshot = painter.read_screen_rgba(screen_size_in_pixels);
                         egui_winit
                             .egui_input_mut()

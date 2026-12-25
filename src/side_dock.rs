@@ -33,6 +33,7 @@ impl App {
     /// 宽 `w`、高 `h` 的岛体在画布 `win` 里的位置：上下停靠水平居中贴边，
     /// 左右停靠贴边、竖直居中。
     pub(crate) fn island_rect(&self, win: Rect, w: f32, h: f32) -> Rect {
+        if self.floating() { return self.floating_rect(win,w,h); }
         let gap = self.side_gap();
         match self.dock() {
             Dock::Top => Rect::from_min_size(

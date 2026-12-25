@@ -35,7 +35,7 @@ pub struct Palette {
 pub const CREAM: Palette = Palette { paper: [255, 243, 228], ink: [46, 32, 22], accent: Some([240, 138, 36]), dark_alpha: 1.0, lift: 1.0, darken: 0.78, chip: 1.0, glass_chrome: false };
 /// Keep the saved Cream key compatible while giving Music Island an opaque neutral palette.
 pub const SOLID_LIGHT: Palette = {
-    Palette { paper: [255,255,255], ink: [17,18,20], accent: Some([11,110,105]), ..CREAM }
+    Palette { paper: [255,255,255], ink: [17,18,20], accent: Some([49,50,55]), ..CREAM }
 };
 /// 毛玻璃·浅：白色磨砂、近黑字、系统蓝。
 pub const GLASS_LIGHT: Palette = Palette { paper: [255, 255, 255], ink: [22, 22, 26], accent: Some([10, 112, 230]), dark_alpha: 0.8, lift: 1.0, darken: 0.78, chip: 0.6, glass_chrome: false };

@@ -3,7 +3,7 @@ use windows::{core::{Interface,VARIANT},Win32::{Foundation::*,System::{Com::*,Th
 use windows::Win32::UI::HiDpi::{SetThreadDpiAwarenessContext,DPI_AWARENESS_CONTEXT,DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 
-struct DpiContext(DPI_AWARENESS_CONTEXT);
+pub(super) struct DpiContext(pub(super) DPI_AWARENESS_CONTEXT);
 impl Drop for DpiContext{fn drop(&mut self){if !self.0.0.is_null(){unsafe{SetThreadDpiAwarenessContext(self.0);}}}}
 
 fn seconds(text:&str)->Option<f64>{

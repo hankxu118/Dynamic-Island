@@ -63,7 +63,25 @@ impl Lane {
         })
     }
 
-    /// 宽 `width` 的岛体中心相对画布中线的位置。
+    /// Recompute the visual centre at paint rate from the most recent safe
+    /// gap. Windows buttons and the tray retain their original hit targets.
+    pub fn placed(slot:&Slot,screen:Bounds,ppp:f32,spot:TaskbarSpot,desired:f32)->Option<Self> {
+        let mut lane=Self::new(slot,screen,ppp)?;
+        let Some(ratio)=spot.fraction() else{return Some(lane);};
+        let width=desired.max(1.).min(lane.width);
+        let half=width*ppp*0.5;
+        let x=slot.bar.left as f32+ratio*(slot.bar.right-slot.bar.left) as f32;
+        let center=x.max(slot.left as f32+half).min(slot.right as f32-half);
+        let spare=(screen.right-screen.left) as f32*0.5;
+        let reserve=(ISLAND_HALF_EXTENT*ppp).min(spare.max(0.));
+        lane.center=center.max(screen.left as f32+reserve).min(screen.right as f32-reserve).round() as i32;
+        lane.left=(center-lane.center as f32)/ppp-width*0.5;
+        lane.width=width;
+        lane.anchor_right=false;
+        Some(lane)
+    }
+
+    /// Width is measured in the island viewport’s logical points.
     pub fn body_center(&self, width: f32) -> f32 {
         if self.anchor_right { self.left + self.width - width / 2.0 } else { self.left + width / 2.0 }
     }
@@ -97,6 +115,13 @@ fn free_slot(window: isize, bar: Bounds, occupied: &[(i32, i32)], scale: f32, sp
     match spot {
         TaskbarSpot::Left => return slots.first().copied(),
         TaskbarSpot::Tray => return slots.last().copied(),
+        TaskbarSpot::Free(n) => {
+            let x=bar.left+((bar.right-bar.left) as f32*(n.min(10000) as f32/10000.)).round() as i32;
+            return slots.into_iter().min_by_key(|s| {
+                let distance=(x-x.clamp(s.left,s.right)).abs();
+                (distance, std::cmp::Reverse(width(s)))
+            });
+        }
         TaskbarSpot::Auto => {}
     }
     let best = slots.iter().copied().max_by_key(width)?;
@@ -171,7 +196,19 @@ mod watch {
                 let target = *shared.target.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(target) = target.filter(|_| !shared.paused.load(Ordering::Relaxed)) {
                     let previous = *shared.slot.lock().unwrap_or_else(|e| e.into_inner());
-                    if tick % SCAN_TICKS == 0 || last_target != Some(target) {
+                    let needs_scan=last_target.is_none_or(|old:Target|{
+                        if old==target{return false;}
+                        // While dragging within one safe gap, moving the island
+                        // is local work. Don't query Explorer on every motion.
+                        if let (TaskbarSpot::Free(_),Some(f),Some(slot))=(old.spot,target.spot.fraction(),previous){
+                            if (Target{spot:target.spot,..old})==target {
+                                let x=slot.bar.left as f32+f*(slot.bar.right-slot.bar.left) as f32;
+                                return x<slot.left as f32 || x>slot.right as f32;
+                            }
+                        }
+                        true
+                    });
+                    if tick % SCAN_TICKS == 0 || needs_scan {
                         last_target = Some(target);
                         let read = scan(ui, target, previous);
                         let slot = match read { Scan::Read(slot) => slot, _ => None };
@@ -323,6 +360,25 @@ mod tests {
     use super::*;
 
     const BAR: Bounds = Bounds { left: 0, top: 1140, right: 1920, bottom: 1200 };
+
+    #[test]
+    fn free_positions_avoid_buttons_and_survive_rescaling(){
+        for ppp in [1.,1.25,1.5,2.]{
+            let bar=Bounds{left:-2560,right:0,top:1440-(48.*ppp) as i32,bottom:1440};
+            let buttons=[(-1720,-1120),(-280,0)];
+            for x in [-2500,-2100,-1800,-1400,-1090,-750,-320] {
+                let spot=TaskbarSpot::from_fraction((x-bar.left) as f32/2560.);
+                let slot=free_slot(1,bar,&buttons,ppp,spot,None).unwrap();
+                let lane=Lane::placed(&slot,Bounds{top:0,..bar},ppp,spot,320.).unwrap();
+                let width=lane.width;
+                let center=lane.center as f32+lane.body_center(width)*ppp;
+                let half=width*ppp/2.;
+                assert!(center-half>=slot.left as f32-0.01 && center+half<=slot.right as f32+0.01);
+                assert!(buttons.iter().all(|&(l,r)|center+half<=l as f32 || center-half>=r as f32));
+                if x==-2100 || x==-750 {assert!((center-x as f32).abs()<1.);}
+            }
+        }
+    }
 
     #[test]
     fn centered_icons_leave_the_left_side_free() {

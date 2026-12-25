@@ -5,6 +5,86 @@ use eframe::egui::{Color32, ColorImage};
 const TINT_FADE: f64 = 0.45;
 pub const NEUTRAL: [f32; 3] = [0.62, 0.66, 0.74];
 
+/// A real swatch from the visible square, sampled once per image, never per frame.
+/// Keep competing hues separate so a warm cover on blue does not turn grey.
+#[derive(Clone, Copy)]
+pub(crate) struct ProgressTint {
+    pub dark: Color32,
+    pub light: Color32,
+    pub on_album: Color32,
+}
+
+impl ProgressTint {
+    pub fn sample(image: &ColorImage) -> Option<Self> {
+        let [w, h] = image.size;
+        let side = w.min(h);
+        let samples = side.min(24);
+        let mut hues = [[0.0_f32; 4]; 12];
+        for y in 0..samples {
+            for x in 0..samples {
+                let at = |i: usize| (2 * i + 1) * side / (2 * samples);
+                let p = image[((w - side) / 2 + at(x), (h - side) / 2 + at(y))];
+                if p.a() < 160 { continue; }
+                let [r, g, b, _] = p.to_array().map(f32::from);
+                let hi = r.max(g).max(b);
+                let delta = hi - r.min(g).min(b);
+                if hi < 35.0 || delta < 18.0 { continue; }
+                let hue = if hi == r { (g - b) / delta }
+                    else if hi == g { 2.0 + (b - r) / delta }
+                    else { 4.0 + (r - g) / delta };
+                let bin = (2.0 * hue).round().rem_euclid(12.0) as usize;
+                let weight = delta.sqrt();
+                for (total, value) in hues[bin].iter_mut().zip([r, g, b, 1.0]) {
+                    *total += weight * value;
+                }
+            }
+        }
+        let (i, bin) = hues.iter().enumerate().max_by(|a,b| a.1[3].total_cmp(&b.1[3]))?;
+        if bin[3] == 0.0 { return None; }
+        // Let nearby cover hues soften a highly saturated accent without
+        // averaging opposing colors into grey. Only run when artwork changes.
+        let mut chroma = *bin;
+        for j in [(i+11)%12, (i+1)%12] {
+            for (v, a) in chroma.iter_mut().zip(hues[j]) { *v += 0.35*a; }
+        }
+        let [r,g,b] = [chroma[0],chroma[1],chroma[2]].map(|v|v/chroma[3]);
+        let gray=0.299*r + 0.587*g + 0.114*b;
+        let spread=r.max(g).max(b)-r.min(g).min(b);
+        let chroma=(105.0/spread.max(1.0)).min(0.82);
+        // Give bright orange and lime the same restrained luminance range
+        // as indigo. Never increase the accent to compensate for the rail.
+        let tone=|target:f32| {
+            let shade=|center:f32| [r,g,b].map(|v|(center+(v-gray)*chroma).clamp(18.,232.));
+            let (mut low,mut high)=(0.,255.);
+            for _ in 0..10 {
+                let mid=(low+high)*0.5;
+                let rgb=shade(mid).map(|v|v/255.);
+                if crate::glass::rel_luminance(rgb)<target {low=mid;} else {high=mid;}
+            }
+            let [r,g,b]=shade((low+high)*0.5).map(|v|v.round() as u8);
+            Color32::from_rgb(r,g,b)
+        };
+        Some(Self {
+            dark: tone(0.29+0.000155*gray),
+            light: tone(0.082+0.000087*gray),
+            on_album: tone(0.33+0.000135*gray),
+        })
+    }
+
+    /// Keep the unplayed rail opaque so the varying album gradient cannot
+    /// wash out the boundary. The warm/cool cast is shared with the fill.
+    pub fn rail(ink:Color32,dark:bool,album:bool)->Color32 {
+        if album {
+            // A recessed rail remains visible on a muted sleeve without a white
+            // highlight or separate end marker. Plain black uses a raised rail.
+            crate::paint::mix(Color32::from_gray(2),ink,0.048)
+        } else {
+            crate::paint::mix(Color32::from_gray(if dark {22}else{237}),ink,0.17)
+        }
+    }
+
+}
+
 pub struct Fluid {
     t: f64,
     /// 交叉淡入的两端：`tint_from → tint_to`，`tint_at` 为起点。

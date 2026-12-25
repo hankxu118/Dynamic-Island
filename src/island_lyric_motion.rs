@@ -18,28 +18,39 @@ pub(super) struct Scroll {
     pub(super) to: f32,
     start: f64,
     duration: f32,
+    initial_speed: f32,
     last: f64,
     stagger: bool,
 }
 
 impl Scroll {
     pub(super) fn new(key: u64, target: f32, now: f64) -> Self {
-        Self {key, from: target, to: target, start: now, duration: 0.0, last: now, stagger: false}
+        Self {key, from: target, to: target, start: now, duration: 0.0, initial_speed: 0., last: now, stagger: false}
     }
 
-    fn phase(&self, now: f64, delay: f32) -> f32 {
-        if self.duration == 0.0 { return 1.0; }
-        eased(((now-self.start) as f32-delay) / (self.duration-delay).max(0.01))
+    // Continue the current velocity on retarget instead of restarting a
+    // zero-speed ease on every high-frequency trackpad event. Both the curve
+    // and its derivative land at rest at a definite time.
+    fn sample(&self, now: f64, delay: f32) -> (f32,f32) {
+        if self.duration <= 0. {return (self.to,0.);}
+        let duration=(self.duration-delay).max(0.01);
+        let u=(((now-self.start) as f32-delay)/duration).clamp(0.,1.);
+        if u>=1. {return (self.to,0.);}
+        let d=self.to-self.from;
+        let tail=(1.-u).powi(3);
+        let value=self.from+d*eased(u)+self.initial_speed*duration*u*(1.-u)*tail;
+        let rate=tail*(d*20.*u/duration+self.initial_speed*(1.-5.*u));
+        (value,rate)
     }
 
     pub(super) fn center(&self, now: f64) -> f32 {
-        self.from+(self.to-self.from)*self.phase(now,0.0)
+        self.sample(now,0.).0
     }
 
     pub(super) fn position(&self, row: usize, now: f64) -> f32 {
         let rank=(row as f32-self.to)*(self.to-self.from).signum();
         let delay=if self.stagger {rank.clamp(0.0,2.0)*self.duration.min(0.46)*0.06} else {0.0};
-        self.from+(self.to-self.from)*self.phase(now,delay)
+        self.sample(now,delay).0
     }
 
     pub(super) fn update(&mut self, key: u64, target: f32, now: f64, animate: bool,
@@ -52,11 +63,16 @@ impl Scroll {
             return false;
         }
         if target!=self.to {
-            self.from=self.center(now);
+            let (from,speed)=self.sample(now,0.);
+            self.from=from;
             self.to=target;
             self.start=now;
             self.stagger=!manual && (self.from-target).abs()<=1.1;
             self.duration=if manual {0.21} else {(line_length*0.63).clamp(0.16,0.28)};
+            let delta=target-from;
+            self.initial_speed=if speed*delta>0. {
+                speed.signum()*speed.abs().min(4.*delta.abs()/self.duration)
+            } else {0.};
         }
         now-self.start < self.duration as f64 && self.from!=self.to
     }
@@ -99,7 +115,7 @@ impl App {
         let now=self.t;
         let Some(active)=lyrics.lines.get(index) else { return; };
         let end=lyrics.line_end(index,self.media.duration as f32);
-        let duration=((end-active.t)*0.52).clamp(0.16,if big {0.32}else{0.28});
+        let duration=((end-active.t)*0.32).clamp(0.08,if big {0.17}else{0.14});
         let fresh=Caption{key,current:index,previous:None,start:now,last:now,duration};
         let mut state=ctx.data(|m|m.get_temp::<Caption>(id))
             .filter(|s|s.key==key && animate && self.media.playing && self.music_seek_ui.is_none()
@@ -110,25 +126,23 @@ impl App {
         }
         state.last=now;
         let mut phase=1.0;
-        let mut direction=1.0;
         let mut opacity=1.0;
         if let Some(old)=state.previous {
-            direction=if old<index {1.0} else {-1.0};
             let t=((now-state.start) as f32/state.duration).clamp(0.0,1.0);
             phase=eased(t);
-            opacity=smoothstep(0.12,0.91,t);
+            opacity=smoothstep(0.10,0.92,t);
             if phase<1.0 {
                 if let Some(previous)=lyrics.lines.get(old) {
-                    let fit=line.fit(&previous.text,size,W::Semibold,width);
+                    let fit=line.fit(&previous.text,size,self.lyric_weight(),width);
                     line.faded(1.0-smoothstep(0.0,0.69,t)).centered_text(
-                        x,baseline-rise*phase*direction,&fit,size,W::Semibold,theme::WHITE,H::Left);
+                        x,baseline,&fit,size,self.lyric_weight(),theme::WHITE,H::Left);
                 }
                 transition_frame(ctx,now);
             } else {state.previous=None;}
         }
         ctx.data_mut(|m|m.insert_temp(id,state));
         if phase<=0.001 || width<3.0 {return;}
-        self.sung_text(&line.faded(opacity),index,x,baseline+(1.0-phase)*rise*direction,width,size,big);
+        self.sung_text(&line.faded(opacity),index,x,baseline,width,size,big);
     }
 
     pub(super) fn sung_text(&self,text:&Card,index:usize,x:f32,y:f32,width:f32,size:f32,big:bool) {
@@ -139,17 +153,17 @@ impl App {
         let ink=theme::WHITE;
         let source=active.text.trim_end_matches(&['\r','\n'][..]);
         let styled=source.len()<=crate::lyrics_style::STYLED_TEXT_LIMIT;
-        let timed=styled && self.settings.player.highlight && (animate || text.text_w(source,size,W::Semibold)<=width);
+        let timed=styled && self.settings.player.highlight && (animate || text.text_w(source,size,self.lyric_weight())<=width);
         let time=self.lyric_position();
         let (galley,map)=if timed {
-            let font=text.font(size,W::Semibold);
+            let font=text.font(size,self.lyric_weight());
             let measure=|s:&str|text.painter.layout_no_wrap(s.to_owned(),font.clone(),ink).size().x;
             let (mut job,mapping)=crate::lyrics_style::job(source,font.clone(),ink,f32::INFINITY,measure);
             job.wrap.max_rows=1;
             (text.painter.layout_job(job),mapping)
         } else {
-            let plain=if !styled || !animate {text.fit(source,size,W::Semibold,width)}else{source.to_owned()};
-            (text.galley(&plain,size,W::Semibold,ink),Vec::new())
+            let plain=if !styled || !animate {text.fit(source,size,self.lyric_weight(),width)}else{source.to_owned()};
+            (text.galley(&plain,size,self.lyric_weight(),ink),Vec::new())
         };
         let overflow=(galley.size().x-width*text.s).max(0.0);
         let fraction=if animate && !timed && overflow>0.0 {
@@ -161,7 +175,8 @@ impl App {
         if timed {
             let accent=self.ly.accents.get_or_init(||lyric_accents::analyze(lyrics))
                 .get(index).copied().unwrap_or_default();
-            performance::Voice {line:active,time,end,moving:animate,compact:!big,accent}
+            let time=self.sweep_time(active,time);
+            performance::Voice {line:active,time,end,moving:animate,compact:!big,accent,rest:self.lyric_rest_opacity(!big)}
                 .draw(text,at,galley,&map,width*text.s);
         }else{text.painter.galley(at,galley,ink);}
     }
@@ -170,6 +185,29 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn motion_carries_momentum_across_trackpad_samples_then_lands() {
+        for hz in [60.,90.,120.,144.,240.] {
+            let mut m=Scroll::new(7,0.,0.);
+            let mut previous=0.;
+            for n in 1..=hz as i32{
+                let t=n as f64/hz;
+                let goal=8.*t as f32;
+                let (before,speed)=m.sample(t,0.);
+                m.update(7,goal,t,true,true,2.);
+                assert!((m.center(t)-before).abs()<0.0001);
+                assert!((speed-m.sample(t,0.).1).abs()<0.01);
+                assert!(m.center(t)>=previous && m.center(t)<=goal);
+                previous=m.center(t);
+            }
+            assert!(previous>7.25,"{hz}: {previous}");
+            assert_eq!(m.center(1.23),8.);
+            m.update(7,5.,1.24,true,true,2.);
+            assert!((5.0..8.0).contains(&m.center(1.35)));
+            assert_eq!(m.center(1.46),5.);
+        }
+    }
 
     #[test]
     fn motion_staggers_followers_then_lands_exactly() {

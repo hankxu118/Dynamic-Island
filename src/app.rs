@@ -6,6 +6,16 @@ pub(crate) mod island_menu;
 mod lyric_accents;
 #[path = "music_player.rs"]
 mod music_player;
+#[path = "lyric_sync.rs"]
+mod lyric_sync;
+#[path = "display_preview.rs"]
+mod display_preview;
+#[path = "card_resize.rs"]
+mod card_resize;
+#[path = "snap_feedback.rs"]
+mod snap_feedback;
+#[path = "drag_motion.rs"]
+mod drag_motion;
 
 use crate::anim::{self, lerp, smoothstep, Spring};
 use crate::glass;
@@ -690,6 +700,8 @@ pub(crate) struct LyricsState {
     pub manual_retry: bool,
     pub lyrics: Option<lyrics::Lyrics>,
     pub(crate) accents: std::sync::OnceLock<Vec<lyric_accents::Accent>>,
+    pub(crate) sync: lyric_sync::Calibration,
+    sweep_clock: Option<lyric_sync::SweepClock>,
     pub rx: Option<std::sync::mpsc::Receiver<Result<(lyrics::Lyrics, bool), lyrics::FetchError>>>,
     pub native_rx: Option<std::sync::mpsc::Receiver<Option<lyrics::Lyrics>>>,
 }
@@ -704,8 +716,11 @@ struct PositionDrag {
     taskbar: (bool, model::TaskbarSpot),
     /// 起点的屏幕物理坐标。
     from: Option<(i32, i32)>,
-    /// 从任务栏拿起后要先移开一小段才算离开，原地按住不会跑出去。
-    moved: bool,
+    /// Horizontal pointer offset from the resident centre, in physical pixels.
+    grip_x: f32,
+    grip: Vec2,
+    speed: drag_motion::PointerSpeed,
+    original_float: Option<[u16;2]>,
 }
 
 /// 拿起 / 放下：略欠阻尼，提起时轻轻弹一下，放下时回落。
@@ -722,15 +737,28 @@ const STRETCH_SPEED: f32 = 1400.0;
 const DRAG_MAGNET: f32 = 5.0;
 /// 吸住居中后要拖出更远才松开，停在中间时稳稳「咬住」，不会被手抖带走。
 const CENTER_RELEASE: f32 = 9.0;
-/// 离居中多近开始浮现轮廓描边（`island_offset` 单位）。
-const CENTER_GUIDE_RANGE: f32 = 24.0;
-/// 吸附瞬间沿轮廓从中心向两端扫开的光，持续时长（秒）。
-const CENTER_SWEEP: f64 = 0.55;
-/// 已居中的提示色（绿）：岛体描边、外发光和扫光统一用它，颜色本身就是「对准了」。
-const CENTER_TINT: (f32, f32, f32) = (88.0, 222.0, 140.0);
+
+/// Keep playing lyrics on a regular display cadence. Avoid unbounded
+/// refresh on high-Hz panels, and do not pay this cost while collapsed.
+fn playback_period(refresh: Duration) -> Duration {
+    let target = Duration::from_secs_f64(1./60.);
+    if refresh.is_zero() { return target; }
+    let frames = (target.as_secs_f64() / refresh.as_secs_f64()).round().clamp(1.,16.) as u32;
+    refresh.saturating_mul(frames)
+}
+
+#[test]
+fn playback_period_aligns_to_display_frames() {
+    for (hz,step) in [(30.,1),(60.,1),(75.,1),(120.,2),(144.,2),(165.,3),(240.,4)] {
+        let period = Duration::from_secs_f64(1./hz);
+        assert_eq!(playback_period(period),period*step);
+    }
+    assert_eq!(playback_period(Duration::ZERO),Duration::from_secs_f64(1./60.));
+}
 
 pub struct App {
     pub(crate) lyric_control_rects: Vec<(model::Dock, Rect)>,
+    pub(crate) compact_lyric_rect: Option<Rect>,
     strip_width: f32,
     pub opts: Options,
     pub settings: model::Settings,
@@ -761,6 +789,9 @@ pub struct App {
     pub(crate) last_island: Rect,
     pub(crate) reveal: f32,
     position_drag: Option<PositionDrag>,
+    card_resize: Option<card_resize::Resize>,
+    card_released: Option<(u32, f32)>,
+    full_player: Option<music_player::FullPlayer>,
     grab_cursor: Option<(i32, i32)>,
     drag_glide: Option<anim::Spring>,
     drag_lift: anim::Spring,
@@ -768,9 +799,7 @@ pub struct App {
     crossed_at: f64,
     drag_stretch: anim::Spring,
     pub(crate) center_locked: bool,
-    center_lock_at: f64,
-    pub(crate) center_guide: f32,
-    pub(crate) center_lock_a: f32,
+    snap_pulse: Option<snap_feedback::Pulse>,
     pub(crate) page: usize,
     pub(crate) fullscreen_hidden: bool,
     pub(crate) ly: LyricsState,
@@ -778,6 +807,8 @@ pub struct App {
     pub(crate) show_lyrics: bool,
     media_anchor: (String, f64, f64, bool),
     pub(crate) media: NowPlaying,
+    music_signal: lyric_sync::Signal,
+    progress_tint: Option<crate::fluid::ProgressTint>,
     pub(crate) music_artwork: Option<(std::sync::Arc<egui::ColorImage>, egui::TextureHandle)>,
     pub(crate) forced_open_until: f64,
     pub settings_open: bool,
@@ -832,6 +863,7 @@ impl App {
         let initial_page = MUSIC_PAGE;
         Self {
             lyric_control_rects: Vec::new(),
+            compact_lyric_rect: None,
             strip_width: WIN_W,
             opts,
             render_compat_running: settings.render_compat,
@@ -862,6 +894,9 @@ impl App {
             hold_open: false,
             reveal: 0.0,
             position_drag: None,
+            card_resize: None,
+            card_released: None,
+            full_player: None,
             grab_cursor: None,
             drag_glide: None,
             seam_guide: 0.0,
@@ -869,9 +904,7 @@ impl App {
             drag_lift: anim::Spring::new(0.0, LIFT_K.0, LIFT_K.1),
             drag_stretch: anim::Spring::new(0.0, 260.0, 0.6),
             center_locked: false,
-            center_lock_at: -10.0,
-            center_guide: 0.0,
-            center_lock_a: 0.0,
+            snap_pulse: None,
             page: initial_page,
             fullscreen_hidden: false,
             ly: LyricsState::default(),
@@ -879,6 +912,8 @@ impl App {
             show_lyrics: initial_lyrics,
             media_anchor: (String::new(), 0.0, 0.0, false),
             media: NowPlaying::default(),
+            music_signal: Default::default(),
+            progress_tint: None,
             music_artwork: None,
             settings_search: String::new(),
             forced_open_until: 0.0,
@@ -921,6 +956,13 @@ impl App {
     pub fn say(&mut self, msg: impl Into<String>) {
         self.toast = Some((msg.into(), self.t));
         self.toast_below = false;
+    }
+
+    pub fn seek_failed(&mut self, message:&str) {
+        self.music_seek_ui=None;
+        self.music_seek_quiet_until=0.0;
+        self.say(message);
+        self.toast_below=true;
     }
 
     pub(crate) fn expand_page(&mut self) {
@@ -1190,7 +1232,7 @@ impl App {
             }
             _ => self.media.position,
         };
-        (pos - self.settings.lyric_delay_ms as f64 / 1000.0) as f32
+        (pos - self.lyric_delay_seconds()) as f32
     }
 
     /// 当前歌曲没有进度采样且备用读取不可用时，岛上显示歌名。
@@ -1205,7 +1247,7 @@ impl App {
         }
     }
 
-    pub(crate) fn island_lyric(&self) -> Option<(usize, &str)> {
+    fn island_line(&self) -> Option<(usize, &crate::lyrics::LyricsLine)> {
         if !self.island_lyrics_active() || self.music_lyrics_limited() {
             return None;
         }
@@ -1214,8 +1256,16 @@ impl App {
         }
         let lyrics = self.ly.lyrics.as_ref().filter(|lyrics| lyrics.synced)?;
         let index = lyrics.index_at(self.lyric_position())?;
-        let text = lyrics.lines.get(index)?.text.trim();
-        (!text.is_empty()).then_some((index, text))
+        Some((index, lyrics.lines.get(index)?))
+    }
+
+    pub(crate) fn island_interlude(&self) -> bool {
+        self.island_line().is_some_and(|(_, line)| line.interlude())
+    }
+
+    pub(crate) fn island_lyric(&self) -> Option<(usize, &str)> {
+        let (index, line) = self.island_line()?;
+        (!line.interlude()).then_some((index, line.text.trim()))
     }
 
     pub(crate) fn effective_minimal(&self) -> bool {
@@ -1296,8 +1346,7 @@ impl App {
         }
     }
     fn rounded_music_capsule(&self) -> bool {
-        self.settings.player.round_capsule
-            && self.pill()
+        self.pill()
             && (self.taskbar_lane.is_none() || self.settings.taskbar_pill)
     }
 
@@ -1365,7 +1414,7 @@ impl App {
 
     /// 岛体按胶囊绘制。任务栏里没有可贴的边，始终用胶囊。
     pub fn pill(&self) -> bool {
-        self.taskbar_lane.is_some() || self.settings.island_shape == model::IslandShape::Pill
+        self.floating() || self.taskbar_lane.is_some() || self.settings.island_shape == model::IslandShape::Pill
     }
 
     pub fn set_taskbar_slot(&mut self, slot: Option<crate::taskbar_lane::Slot>) {
@@ -1380,17 +1429,33 @@ impl App {
         self.taskbar_slot
     }
 
+    fn taskbar_desired_width(&self) -> f32 {
+        if self.music_clock() { 48. } else if self.settings.taskbar_pill {
+            self.settings.player.capsule_width() as f32
+        } else {
+            self.settings.player.bar_width as f32
+        }
+    }
+
     /// 按本帧的像素比换算任务栏空位。
     pub fn update_taskbar_lane(&mut self, screen: Option<crate::display_layout::Bounds>, ppp: f32) {
-        let lane = self
-            .taskbar_slot
-            .zip(screen)
-            .and_then(|(slot, screen)| crate::taskbar_lane::Lane::new(&slot, screen, ppp));
+        let desired = self.taskbar_desired_width();
+        let lane = self.taskbar_slot.zip(screen).and_then(|(slot,screen)|
+            crate::taskbar_lane::Lane::placed(&slot,screen,ppp,self.settings.taskbar_spot,desired));
         if lane.is_some() != self.taskbar_lane.is_some() {
             self.taskbar_lift
                 .snap(if self.taskbar_raised() { 1.0 } else { 0.0 });
         }
-        self.taskbar_lane = lane;
+        // The native owner and the previously submitted pixels must remain
+        // stationary. Only the card inside that surface changes while resizing.
+        self.taskbar_lane = lane.zip(screen).map(|(mut l, display)| {
+            let half = (self.card_canvas_width() * ppp * 0.5).round() as i32;
+            let bound = half.min((display.right - display.left).max(0) / 2);
+            let center = l.center.max(display.left + bound).min(display.right - bound);
+            l.left += (l.center - center) as f32 / ppp;
+            l.center = center;
+            l
+        });
     }
 
     /// 任务栏模式的画布中线（物理像素）和画布高度（逻辑点）。
@@ -1440,9 +1505,8 @@ impl App {
     /// The taskbar and the card are two surfaces of one layered window.
     /// Both hit testing and painting use these exact, independently clamped rects.
     pub(crate) fn music_taskbar_home(&self, win: Rect) -> Option<Rect> {
-        if self.position_drag.is_some() {
-            return None;
-        }
+        // Keep the home hit box attached to its real taskbar position while
+        // dragging. Only the elevated lyrics card disappears during a drag.
         let lane = self.taskbar_lane?;
         let (width, height) = self.base_size();
         Some(Rect::from_center_size(
@@ -1465,11 +1529,17 @@ impl App {
             return home;
         };
         let bounds = self.screen.map_or(win, |screen| screen.intersect(win));
-        let size = Vec2::new(self.panel_width(), self.expanded_height());
+        let base_size = Vec2::new(self.panel_width(), self.expanded_height());
+        let zoom = self.card_zoom().min((bounds.width()-8.).max(1.)/base_size.x)
+            .min((bounds.height()-lane.height-10.).max(1.)/base_size.y);
+        let size = base_size*zoom;
         let margin = ((bounds.width() - size.x) * 0.5).clamp(0.0, 12.0);
         let half = size.x * 0.5 + margin;
-        let x = if 2.0 * half <= bounds.width() {
-            home.center().x.clamp(bounds.left() + half, bounds.right() - half)
+        // Compare the endpoints we actually pass to clamp. At fractional DPI,
+        // the separate additions may differ by an ULP even when 2*half fits.
+        let (left, right) = (bounds.left() + half, bounds.right() - half);
+        let x = if left < right {
+            home.center().x.clamp(left, right)
         } else {
             bounds.center().x
         };
@@ -1514,9 +1584,8 @@ impl App {
         WIN_W
     }
     pub fn requested_horizontal_width(&self) -> f32 {
-        // 任务栏空位决定收起宽度，不需要加宽画布。
-        if self.taskbar_lane.is_some() {
-            return self.canvas_width();
+        if self.settings.in_taskbar() || self.taskbar_lane.is_some() || self.floating() {
+            return self.card_canvas_width();
         }
         let wanted = self.strip_request().max(self.canvas_width());
         self.screen
@@ -1592,8 +1661,10 @@ impl App {
         }
         if self.opts.fetch_lyrics {
             self.poll_lyrics();
+            self.update_lyric_sync(env.screen_locked);
         }
         let pill = self.pill();
+        let floating = self.floating();
         let top = win.top() + self.side_gap();
         let bottom = self.dock() == model::Dock::Bottom;
         let orient = |r: Rect| {
@@ -1626,6 +1697,8 @@ impl App {
             } else {
                 home
             }
+        } else if floating {
+            self.last_island
         } else if side {
             self.side_hit_rect(win, p_prev, self.page_height.pos)
                 .translate(offset)
@@ -1691,11 +1764,18 @@ impl App {
         }
         let volume_dragging = ctx.is_being_dragged(egui::Id::new(("card-drag", true, "m-volume-track")))
             || ctx.is_being_dragged(egui::Id::new(("card-drag", true, "m-seek")));
-        self.music_position_input(&ctx, env, hit, home_before, can_keep_hover, volume_dragging);
+        let (sizing, resize_cursor)=self.resize_card(&ctx,env,hit,home_before);
+        self.music_position_input(&ctx, env, hit, home_before, can_keep_hover, volume_dragging || sizing);
         if opening_area_hovered && !page_hover && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.hover_lock = true;
         }
+        // Allow a short click on a visible line even with instant hover enabled.
+        // A stationary hover still expands the island, unlike a playback control.
+        let on_caption = !self.open && self.compact_lyric_rect
+            .zip(env.cursor).is_some_and(|(area, p)| area.contains(p));
+        self.compact_lyric_rect = None;
         let page_hover = page_hover
+            && !(on_caption && ctx.input(|i| i.pointer.primary_down() || i.pointer.primary_released()))
             && (self.open
                 || !env.cursor.is_some_and(|point| {
                     self.lyric_control_rects
@@ -1734,7 +1814,7 @@ impl App {
         let want = self.hold_open
             || hover_wants_open
             || (self.open && (self.t < self.forced_open_until || self.t < self.touch_hold_until))
-            || volume_dragging;
+            || volume_dragging || sizing || self.full_player.is_some();
         if let Some(wait) = self.tick_follow(env, was_hidden) {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
         }
@@ -1744,6 +1824,7 @@ impl App {
         }
         let want = want && !self.follow.minimal();
         let hover_delay = self.settings.expand_speed.hover_delay(self.effective_minimal());
+        let hover_delay = if on_caption { hover_delay.max(0.36) } else { hover_delay };
         self.morph(want, hover_delay, env.t, dt);
         // 长条收窄后仍认原来的悬停位置，实际点击和滚轮继续按展开面板命中。
         if can_keep_hover && !was_open && self.open && hover_wants_open {
@@ -1781,6 +1862,7 @@ impl App {
         } else {
             p
         };
+        let panel_zoom=if detached.is_some() {w/self.panel_width()}else{1.};
         let flyout_alpha = if detached.is_some() {
             smoothstep(0., 0.88, self.taskbar_lift.pos)
         } else {
@@ -1801,7 +1883,9 @@ impl App {
         };
         let k = (w / self.page_width.pos).clamp(0.3, 1.1);
         let thickness = if side { crate::side_dock::SIDE_BAR_W } else { BAR_H };
-        let radius = if pill {
+        let radius = if detached.is_some() {
+            24.0*panel_zoom
+        } else if pill {
             // Keep straight sides when closed and align the open corners with
             // the inset sleeve. All sizes are logical units, including at 150%.
             let short = w.min(h);
@@ -1846,6 +1930,9 @@ impl App {
         } else {
             shadow_k
         };
+        let snap_bounds = self.draw_snap_pulse(
+            &painter, body, radius, flare, flare_h, detached.is_some(),
+        );
         island_shadow(
             body,
             flare,
@@ -1904,7 +1991,6 @@ impl App {
                 egui::Stroke::new(2.5_f32, Color32::from_white_alpha((210.0 * strength) as u8)),
             );
         }
-        let center_guide = self.paint_center_rim(&painter, body, panel, flare, flare_h, radius, env.screen);
         let content_from = crate::skin_paint::shape_count(&ctx, layer);
         let reveal = if detached.is_some() {
             flyout_alpha
@@ -1915,13 +2001,14 @@ impl App {
         };
         self.reveal = reveal;
         let mut origin = self.content_origin(win) + offset;
-        if home.is_some() {
+        if home.is_some() || floating {
             origin = panel.min;
         } else if bottom {
             origin.y = panel.top();
         }
         let clip = panel.intersect(win);
-        let base = Card::new(ui, origin, clip);
+        let base = Card::new(ui, origin, clip).scaled(0.,0.,panel_zoom);
+        let base = if sizing {base.ghost()}else{base};
         self.cursor_local = env.cursor.map(|p| base.to_local(p));
         self.music_capsule(&base, panel, p, env, &mut cmds);
         if reveal > 0.004 {
@@ -1936,9 +2023,28 @@ impl App {
             } else {
                 c
             };
-            self.panel_body(&c, env, &mut cmds);
+            // During an edge drag the controls are passive. Reuse a single
+            // high-resolution typography layout, then transform only this
+            // card's primitives. No new glyph atlas for every subpixel zoom.
+            let projection = (sizing && detached.is_some() && panel_zoom > 0.).then(|| {
+                egui::emath::TSTransform::new(c.origin.to_vec2(), panel_zoom / 2.)
+            });
+            let mut content = c;
+            if let Some(transform) = projection {
+                content.origin = Pos2::ZERO;
+                content.s = 2.;
+                content.painter.set_clip_rect(transform.inverse().mul_rect(clip));
+            }
+            let start = projection.map(|_| ctx.graphics_mut(|g| g.entry(layer).next_idx()));
+            self.panel_body(&content, env, &mut cmds);
             if !self.toast_below {
-                self.toast_layer(&c, 106.);
+                self.toast_layer(&content, 106.);
+            }
+            if let Some((start, transform)) = start.zip(projection) {
+                ctx.graphics_mut(|g| {
+                    let shapes = g.entry(layer);
+                    shapes.transform_range(start, shapes.next_idx(), transform);
+                });
             }
         }
         if let Some(rect) = detached {
@@ -1986,9 +2092,12 @@ impl App {
             None
         };
         self.touch_finish_open_tap();
-        if click_open && !self.open {
+        if click_open && !self.open && !cmds.iter().any(|cmd| matches!(cmd, Cmd::Media(Transport::Seek(_)))) {
             self.hover_lock = false;
             self.leave_since = None;
+            // A side capsule can be taller than the open card. Keep the click
+            // origin alive through the transition just like a hover opening.
+            self.hover_open_area = Some(hit.translate(-win.center().to_vec2()));
             self.expand_page();
             ctx.request_repaint();
         }
@@ -2026,11 +2135,11 @@ impl App {
                 Vec2::new(bw * SWELL.0 + 24.0, bh * SWELL.1 + 12.0),
             )
         };
-        region = orient(region);
+        region = if floating { panel.expand(20.) } else { orient(region) };
         if self.drag_lift.pos.abs() > 0.005 || self.drag_stretch.pos.abs() > 0.001 {
             region = region.union(panel.expand2(Vec2::new(18.0, 22.0)));
         }
-        if let Some(r) = center_guide {
+        if let Some(r) = snap_bounds {
             region = region.union(r);
         }
         if let Some(rect) = detached {
@@ -2042,7 +2151,7 @@ impl App {
             } else {
                 win.bottom()
             };
-        } else if pill && !side {
+        } else if pill && !side && !floating {
             region.min.y = region.min.y.min(win.top());
         }
         // 浅色皮肤：把这一帧岛体内容统一换成皮肤配色。
@@ -2117,13 +2226,13 @@ impl App {
             && self.drag_stretch.pos.abs() <= 0.001
             && self.w.settled(self.panel_width())
             && self.h.settled(self.expanded_height())
-            && center_guide.is_none())
+            && snap_bounds.is_none())
         .then(&outlines);
         let glass_region = env
             .opaque_surface
             .then(|| resident_clip.clone().unwrap_or_else(outlines));
         self.update_position_drag(&ctx, env, dt);
-        let resizing = self.taskbar_lane.is_some() && !self.taskbar_lift.settled(1.0)
+        let resizing = sizing || self.taskbar_lane.is_some() && !self.taskbar_lift.settled(1.0)
             || !self.w.settled(self.panel_width())
             || !self.h.settled(self.expanded_height());
         let lyric_glide = music_player::transitioning(&ctx, self.t);
@@ -2133,9 +2242,7 @@ impl App {
             || self.drag_glide.is_some()
             || !self.drag_lift.settled(1.0)
             || !self.drag_stretch.settled(1.0)
-            || self.center_guide > 0.002
-            || self.center_lock_a > 0.002
-            || self.t - self.center_lock_at < CENTER_SWEEP
+            || snap_bounds.is_some()
             || self.follow.minimal();
         let transitioning = interactive_transition
             || self.hover_since.is_some() && !self.open
@@ -2153,6 +2260,9 @@ impl App {
             Duration::from_secs(5)
         } else if quiet && ambient {
             Duration::from_millis(50)
+        } else if self.open && self.media.playing && crate::bar_layout::animations_enabled()
+            && ctx.style().animation_time>0. {
+            playback_period(env.interaction_interval)
         } else if animating {
             Duration::from_secs_f64(1. / 30.)
         } else {
@@ -2165,6 +2275,8 @@ impl App {
             } else {
                 rect
             }
+        } else if floating {
+            panel
         } else if side {
             self.side_hit_rect(win, self.progress(), self.page_height.pos)
                 .translate(offset)
@@ -2180,6 +2292,8 @@ impl App {
             || self.leave_since.is_some();
         if self.position_drag.is_some() {
             ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+        } else if let Some(icon)=resize_cursor {
+            ctx.set_cursor_icon(icon);
         }
         FrameOut {
             geometry_transitioning,
@@ -2370,17 +2484,19 @@ impl App {
                 self.set_island_display(drag.original_display);
                 (self.settings.dock, self.settings.island_offset) = drag.original;
                 (self.settings.taskbar, self.settings.taskbar_spot) = drag.taskbar;
+                self.settings.player.floating_position = drag.original_float;
                 self.drag_glide = None;
                 self.drag_stretch.target = 0.0;
                 self.hover_lock = true;
                 self.center_locked = false;
-                self.center_guide = 0.0;
+                self.snap_pulse = None;
                 self.crossed_at = f64::NEG_INFINITY;
                 self.seam_guide = 0.0;
                 return;
             }
             let mut speed = 0.0;
             let mut geometry = env.cursor.zip(env.screen).map(|(p, r)| (p - r.min, r.size()));
+            let mut floating_geometry = None;
             let mut crossed = false;
             let mut seam = None;
             let mut bottom_inset = 0.0;
@@ -2394,6 +2510,13 @@ impl App {
                 crossed = target.id != active.id;
                 let scale = target.scale(self.island_scale_on(target, ctx.zoom_factor()) * ctx.zoom_factor());
                 let b = target.dock_bounds(self.dock(), self.settings.avoids_top_bar());
+                let work = target.work;
+                if work.right > work.left && work.bottom > work.top {
+                    floating_geometry = Some((
+                        Vec2::new((point.0-work.left) as f32,(point.1-work.top) as f32)/scale,
+                        Vec2::new((work.right-work.left) as f32,(work.bottom-work.top) as f32)/scale,
+                    ));
+                }
                 if self.dock() != model::Dock::Bottom {
                     bottom_inset = (b.bottom - target.bottom_edge()) as f32 / scale;
                 }
@@ -2422,7 +2545,16 @@ impl App {
                 self.set_island_display(id);
             }
             let was_docked = self.settings.in_taskbar();
-            let docked = self.drag_into_taskbar(&mut drag, env.desktop_cursor);
+            let was_free = self.floating();
+            let previous_edge = self.dock();
+            let ppp = ctx.pixels_per_point();
+            let fast = env.desktop_cursor.map_or_else(|| false, |(x,y)| {
+                drag.speed.sample(Pos2::new(x as f32,y as f32), self.t, ppp)
+            });
+            // An intentional pull is still needed to leave a taskbar. Never
+            // grab a new taskbar or seam in the middle of a fast pass.
+            let docked = (!fast || was_docked && !crossed)
+                && self.drag_into_taskbar(&mut drag, env.desktop_cursor, ppp);
             if let Some((cursor, size)) = geometry.filter(|_| !docked) {
                 let edges = [
                     (model::Dock::Top, cursor.y.max(0.0)),
@@ -2431,97 +2563,89 @@ impl App {
                     (model::Dock::Bottom, (size.y - bottom_inset - cursor.y).max(0.0)),
                 ];
                 let &(nearest, distance) = edges.iter().min_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
-                let current = edges.iter().find(|(dock, _)| *dock == self.dock()).unwrap().1;
-                // 靠近新边缘才换边；角落保留缓冲，防止横竖形态来回跳变。
-                let mut target = Some(nearest)
-                    .filter(|dock| *dock != self.dock() && distance <= 64.0 && distance + 24.0 < current);
-                // 左右对侧：过了中线、明显更靠近另一侧就换过去，不必甩到屏幕尽头；中线附近留缓冲不来回跳。
-                if target.is_none() && self.side() {
-                    let (opposite, far) = if self.dock() == model::Dock::Left {
-                        (model::Dock::Right, edges[2].1)
-                    } else {
-                        (model::Dock::Left, edges[1].1)
-                    };
-                    if far + size.x * 0.07 < current {
-                        target = Some(opposite);
+                let current = edges.iter().find(|(dock, _)| *dock == previous_edge).unwrap().1;
+                // Different entry and exit distances prevent flicker while
+                // turning a corner. Keep tracking an existing edge along it.
+                let stay = !was_free && !was_docked && !crossed
+                    && current <= 62. && (distance + 18. >= current || fast);
+                if !stay && (fast || distance > 36.) {
+                    let (point, space) = floating_geometry.unwrap_or((cursor, size));
+                    self.move_freely(&drag, point, space);
+                } else {
+                    let switch = !stay;
+                    self.settings.player.floating_position = None;
+                    self.settings.taskbar = false;
+                    if switch {
+                        self.settings.dock = nearest;
                     }
-                }
-                // Unlocked music islands follow the closest edge even on a short diagonal drag.
-                if !self.settings.player.position_locked && distance + 32.0 < current {
-                    target = Some(nearest);
-                }
-                if crossed {
-                    target = Some(
-                        seam.filter(|(depth, _)| depth.abs() <= 64.0)
-                            .map_or(nearest, |(_, dock)| dock),
-                    );
-                }
-                let switch = target.is_some() || was_docked;
-                if let Some(dock) = target {
-                    self.settings.dock = dock;
-                }
-                if let Some((depth, _)) = seam.filter(|(_, dock)| *dock == self.dock()) {
-                    seam_strength = (1.0 - smoothstep(16.0, 72.0, depth)) * smoothstep(-16.0, 0.0, depth);
-                }
-                let (position, length, extent, start) = if self.side() {
-                    (cursor.y, size.y, crate::side_dock::SIDE_HALF_EXTENT, drag.start.y)
-                } else {
-                    (cursor.x, size.x, self.strip_half_extent(), drag.start.x)
-                };
-                let travel = (length / 2.0 - extent).max(0.0);
-                let raw = if travel <= 0.0 {
-                    0.0
-                } else if switch {
-                    (position - length / 2.0) / travel * limit
-                } else {
-                    drag.offset + (position - start) / travel * limit
-                };
-                let raw = raw.clamp(-limit, limit);
-                let original = Some(drag.original.1 as f32).filter(|_| {
-                    !drag.taskbar.0
-                        && self.dock() == drag.original.0
-                        && self.island_display_id() == drag.original_display
-                });
-                // 起点吸附最多 12 个逻辑点，避免宽屏上短拖被吞掉。靠近中线的起点也不能一按就跳到居中。
-                let start_range = DRAG_MAGNET.min(12.0 * limit / travel.max(1.0));
-                let center_range = if self.center_locked {
-                    CENTER_RELEASE
-                } else {
-                    DRAG_MAGNET
-                };
-                let centered = raw.abs()
-                    <= match original {
-                        Some(0.0) => start_range,
-                        Some(pos) => center_range.min(pos.abs() / 2.0),
-                        None => center_range,
+                    if let Some((depth, _)) = seam.filter(|(_, dock)| *dock == self.dock()) {
+                        seam_strength = (1.0 - smoothstep(16.0, 72.0, depth)) * smoothstep(-16.0, 0.0, depth);
+                    }
+                    let (position, length, extent, start) = if self.side() {
+                        (cursor.y, size.y, crate::side_dock::SIDE_HALF_EXTENT, drag.start.y)
+                    } else {
+                        (cursor.x, size.x, self.strip_half_extent(), drag.start.x)
                     };
-                if centered && !self.center_locked {
-                    self.center_lock_at = self.t;
-                    self.drag_lift.vel -= 2.8;
-                }
-                self.center_locked = centered;
-                let target = if centered {
-                    0.0
-                } else {
-                    original.filter(|p| (raw - p).abs() <= start_range).unwrap_or(raw)
-                };
-                self.settings.island_offset = target.round() as i32;
-                let glide = self
-                    .drag_glide
-                    .get_or_insert_with(|| anim::Spring::new(drag.offset, GLIDE_FOLLOW.0, GLIDE_FOLLOW.1));
-                glide.target = target;
-                if switch {
-                    // 换边时画布横竖互换，位置和外形直接到位，避免从旧边缘滑过去。
-                    glide.snap(target);
-                    drag.start = cursor;
-                    drag.offset = raw;
-                    let (bw, bh) = self.base_size();
-                    self.w.snap(bw);
-                    self.h.snap(bh);
-                    self.drag_stretch.snap(0.0);
-                }
-                if travel > 0.0 {
-                    speed = self.drag_glide.map_or(0.0, |g| g.vel.abs() / limit * travel);
+                    let travel = (length / 2.0 - extent).max(0.0);
+                    let raw = if travel <= 0.0 {
+                        0.0
+                    } else if switch {
+                        let grip = if was_free && !self.side() {drag.grip.x} else {0.};
+                        (position - grip - length / 2.0) / travel * limit
+                    } else {
+                        drag.offset + (position - start) / travel * limit
+                    };
+                    let raw = raw.clamp(-limit, limit);
+                    let original = Some(drag.original.1 as f32).filter(|_| {
+                        !drag.taskbar.0
+                            && self.dock() == drag.original.0
+                            && self.island_display_id() == drag.original_display
+                    });
+                    // 起点吸附最多 12 个逻辑点，避免宽屏上短拖被吞掉。靠近中线的起点也不能一按就跳到居中。
+                    let start_range = DRAG_MAGNET.min(12.0 * limit / travel.max(1.0));
+                    let center_range = if self.center_locked {
+                        CENTER_RELEASE
+                    } else {
+                        DRAG_MAGNET
+                    };
+                    let centered = !fast && raw.abs()
+                        <= match original {
+                            Some(0.0) => start_range,
+                            Some(pos) => center_range.min(pos.abs() / 2.0),
+                            None => center_range,
+                        };
+                    if centered && (!self.center_locked || was_docked || was_free || previous_edge != self.dock()) {
+                        self.acknowledge(snap_feedback::Target::Edge(self.dock()));
+                    } else if !centered {
+                        self.snap_pulse = None;
+                    }
+                    self.center_locked = centered;
+                    let target = if centered {
+                        0.0
+                    } else if fast || was_free || drag.original_float.is_some() {
+                        raw
+                    } else {
+                        original.filter(|p| (raw - p).abs() <= start_range).unwrap_or(raw)
+                    };
+                    self.settings.island_offset = target.round() as i32;
+                    let glide = self
+                        .drag_glide
+                        .get_or_insert_with(|| anim::Spring::new(drag.offset, GLIDE_FOLLOW.0, GLIDE_FOLLOW.1));
+                    glide.target = target;
+                    if fast { glide.snap(target); }
+                    if switch {
+                        // 换边时画布横竖互换，位置和外形直接到位，避免从旧边缘滑过去。
+                        glide.snap(target);
+                        drag.start = cursor;
+                        drag.offset = raw;
+                        let (bw, bh) = self.base_size();
+                        self.w.snap(bw);
+                        self.h.snap(bh);
+                        self.drag_stretch.snap(0.0);
+                    }
+                    if travel > 0.0 {
+                        speed = self.drag_glide.map_or(0.0, |g| g.vel.abs() / limit * travel);
+                    }
                 }
             }
             self.drag_stretch.target = (speed / STRETCH_SPEED).min(1.0) * STRETCH_MAX;
@@ -2546,6 +2670,7 @@ impl App {
                 }
                 if self.island_display_id() != drag.original_display
                     || (self.dock(), self.settings.island_offset) != drag.original
+                    || self.settings.player.floating_position != drag.original_float
                     || (self.settings.taskbar, self.settings.taskbar_spot) != drag.taskbar
                 {
                     self.settings.save();
@@ -2564,156 +2689,9 @@ impl App {
                 self.drag_glide = None;
             }
         }
-        // 描边：拖动中按离居中的距离渐显；松手后稍作停留再淡出，让人确认落在了中间。
-        let dragging = self.position_drag.is_some();
-        let distance = self.drag_glide.map_or(f32::INFINITY, |g| g.pos.abs());
-        let want = if dragging {
-            1.0 - smoothstep(1.5, CENTER_GUIDE_RANGE, distance)
-        } else {
-            0.0
-        };
-        self.center_guide = anim::approach(self.center_guide, want, if dragging { 18.0 } else { 5.0 }, dt);
-        let lit = self.center_locked && (dragging || self.center_guide > 0.05);
-        self.center_lock_a = anim::approach(self.center_lock_a, if lit { 1.0 } else { 0.0 }, 16.0, dt);
-        if !dragging && self.center_guide < 0.002 {
+        if self.position_drag.is_none() {
             self.center_locked = false;
         }
-    }
-
-    /// 拖动接近居中时由岛体轮廓和一根中轴细线提示，不用文字：
-    /// 越靠近居中，轮廓浮出越清晰的淡白描边，屏幕中轴细线与岛体中心刻度逐渐重合；
-    /// 吸住瞬间描边和细线一起转为绿色、一道亮光从中心沿轮廓向两端扫开，停在中间期间绿边缓慢呼吸。
-    /// 返回需要留在窗口区域内的范围。
-    fn paint_center_rim(
-        &self,
-        painter: &egui::Painter,
-        body: Rect,
-        panel: Rect,
-        flare: f32,
-        flare_h: f32,
-        radius: f32,
-        screen: Option<Rect>,
-    ) -> Option<Rect> {
-        let sweep = ((self.t - self.center_lock_at) / CENTER_SWEEP) as f32;
-        let sweeping = (0.0..1.0).contains(&sweep);
-        let vis = self.center_guide;
-        if (vis < 0.004 && !sweeping) || body.width() < 10.0 || body.height() < 10.0 {
-            return None;
-        }
-        let dock = self.dock();
-        let side = dock.is_side();
-        let along = if side { Vec2::Y } else { Vec2::X };
-        let pill = self.pill();
-        let outline = |grow: f32| {
-            if pill {
-                round_rect_points(body.expand(grow), radius + grow)
-            } else if dock != model::Dock::Top {
-                shape::outline_docked(body.expand(grow), dock, flare, flare_h, radius + grow)
-            } else {
-                shape::outline(body.expand(grow), flare, flare_h, radius + grow)
-            }
-        };
-        // 颜色即状态：接近时中性白，吸住后过渡为绿色。
-        let tint = |mix: f32, alpha: f32| {
-            let c = |w: f32, a: f32| (lerp(w, a, mix)) as u8;
-            Color32::from_rgba_unmultiplied(
-                c(255.0, CENTER_TINT.0),
-                c(255.0, CENTER_TINT.1),
-                c(255.0, CENTER_TINT.2),
-                (alpha.clamp(0.0, 1.0) * 255.0) as u8,
-            )
-        };
-        let lock = self.center_lock_a;
-        let points = outline(0.5);
-        if vis > 0.004 {
-            // 停在中间时绿边以 1.6 秒为周期缓慢呼吸，持续表明「就在中间」。
-            let breathe = 0.5 + 0.5 * ((self.t * std::f64::consts::TAU / 1.6).sin() as f32);
-            let strength = vis * lerp(0.32, lerp(0.78, 1.0, breathe), lock);
-            if lock > 0.01 {
-                painter.add(egui::Shape::line(
-                    outline(2.0),
-                    egui::Stroke::new(5.0_f32, tint(1.0, 0.22 * strength * lock)),
-                ));
-            }
-            painter.add(egui::Shape::line(
-                points.clone(),
-                egui::Stroke::new(lerp(1.0, 1.6, lock), tint(lock, 0.95 * strength)),
-            ));
-        }
-        let mut bounds = body.expand(8.0);
-        // 中轴细线：屏幕中轴一条向外渐隐的细线，岛体中心一截短刻度，两者重合即居中；吸住后细线同样转绿。
-        // 细线画在桌面上，底色未知：彩芯加淡黑描边，深浅壁纸都看得清。
-        if let Some(screen) = screen.filter(|_| vis > 0.004) {
-            let travel = if side {
-                screen.height() / 2.0 - crate::side_dock::SIDE_HALF_EXTENT
-            } else {
-                screen.width() / 2.0 - self.strip_half_extent()
-            }
-            .max(0.0);
-            // 屏幕中轴相对岛体中心的位置（与窗口跟随同源，不会差一帧）。
-            let off = self.placement_offset() * travel;
-            let (out, edge) = match dock {
-                model::Dock::Bottom => (-Vec2::Y, panel.center_top()),
-                model::Dock::Top => (Vec2::Y, Pos2::new(panel.center().x, panel.bottom())),
-                model::Dock::Left => (Vec2::X, Pos2::new(panel.right(), panel.center().y)),
-                model::Dock::Right => (-Vec2::X, Pos2::new(panel.left(), panel.center().y)),
-            };
-            let start = edge + out * 6.0;
-            let axis = start - along * off;
-            let length = lerp(24.0, 32.0, lock);
-            let line = |from: Pos2, len: f32, strength: f32, width: f32, mix: f32| {
-                const N: usize = 12;
-                for i in 0..N {
-                    let (a, b) = (i as f32 / N as f32, (i + 1) as f32 / N as f32);
-                    let fade = (1.0 - (a + b) * 0.5).powf(1.3) * strength;
-                    if fade < 0.004 {
-                        continue;
-                    }
-                    let (p, q) = (from + out * len * a, from + out * len * b);
-                    painter.line_segment(
-                        [p, q],
-                        egui::Stroke::new(width + 2.0, Color32::from_black_alpha((40.0 * fade) as u8)),
-                    );
-                    if mix > 0.01 {
-                        painter.line_segment(
-                            [p, q],
-                            egui::Stroke::new(width + 3.0, tint(1.0, 0.10 * fade * mix)),
-                        );
-                    }
-                    painter.line_segment([p, q], egui::Stroke::new(width, tint(mix, 0.80 * fade)));
-                }
-            };
-            // 细线只做辅助：比描边更短更淡，吸住后也只转成偏浅的绿。
-            line(
-                axis,
-                length,
-                vis * lerp(0.40, 0.70, lock),
-                lerp(1.0, 1.3, lock),
-                lock * 0.7,
-            );
-            if off.abs() > 0.5 {
-                line(start, 8.0, vis * 0.65 * (1.0 - lock), 1.0, 0.0);
-            }
-            bounds = bounds.union(Rect::from_two_pos(start, axis + out * length).expand(6.0));
-        }
-        // 扫光：吸住瞬间从岛体中心沿轮廓向两端对称扫开，扫到两端时淡尽。
-        if sweeping {
-            let half = if side { body.height() } else { body.width() } * 0.5;
-            let front = anim::ease_out_cubic(sweep) * (half + 12.0);
-            let fade = (1.0 - sweep).powf(1.2);
-            let mid = body.center();
-            for pair in points.windows(2) {
-                let m = pair[0] + (pair[1] - pair[0]) * 0.5;
-                let d = (m - mid).dot(along).abs();
-                let g = (-((d - front) / 18.0).powi(2)).exp() * fade;
-                if g < 0.01 {
-                    continue;
-                }
-                painter.line_segment([pair[0], pair[1]], egui::Stroke::new(6.0_f32, tint(1.0, 0.30 * g)));
-                painter.line_segment([pair[0], pair[1]], egui::Stroke::new(1.8_f32, tint(0.45, 0.95 * g)));
-            }
-        }
-        Some(bounds)
     }
 
     pub fn dragging_position(&self) -> bool {
@@ -2722,7 +2700,7 @@ impl App {
 
     /// 岛体不抢键盘焦点，拖动期间仍需接收系统的 Esc 和松手状态。
     pub fn needs_drag_input(&self) -> bool {
-        self.dragging_position()
+        self.dragging_position() || self.card_resize.is_some()
     }
     /// 拖动中和落位期间窗口使用的位置（-1 … 1，不取整）；其余时候就是保存的位置。
     pub fn placement_offset(&self) -> f32 {
@@ -2734,6 +2712,7 @@ impl App {
 
     /// 拿起与速度拉伸带来的外形缩放：(宽, 高)。
     fn drag_scale(&self) -> (f32, f32) {
+        if self.floating() { return (1.,1.); }
         let lift = self.drag_lift.pos.max(0.0);
         let stretch = self.drag_stretch.pos.max(0.0);
         let along = 1.0 + LIFT_SCALE.0 * lift + stretch;
@@ -2746,43 +2725,56 @@ impl App {
         }
     }
 
-    /// 拖动中的光标进入任务栏就放进空位，离开就取出来。返回这一帧是否在任务栏里。
-    fn drag_into_taskbar(&mut self, drag: &mut PositionDrag, cursor: Option<(i32, i32)>) -> bool {
-        let was = self.settings.in_taskbar();
-        let Some(point) = cursor else {
-            return was;
-        };
-        let from = *drag.from.get_or_insert(point);
-        let scale = crate::display_layout::selected(&self.displays, self.island_display_id())
-            .map_or(1.0, |d| d.scale(1.0));
-        drag.moved |= ((point.0 - from.0) as f32).hypot((point.1 - from.1) as f32) > 24.0 * scale;
-        if was && !drag.moved {
-            return true;
-        }
-        let inside = self.taskbar_drop.filter(|slot| {
-            // 离开时多留半个任务栏的缓冲，停在上沿不会来回跳。
-            let top = slot.bar.top - if was { slot.height() / 2 } else { 0 };
-            (slot.bar.left..slot.bar.right).contains(&point.0) && (top..=slot.bar.bottom).contains(&point.1)
+    /// Horizontal movement stays in the taskbar. An intentional upward
+    /// pull clears the magnetic band. Re-entry requires touching the bar.
+    fn drag_into_taskbar(&mut self, drag: &mut PositionDrag, cursor: Option<(i32, i32)>, ppp:f32) -> bool {
+        let was=self.settings.in_taskbar();
+        let Some(point)=cursor else{return was;};
+        let display=crate::display_layout::selected(&self.displays,self.island_display_id());
+        let scale=display.map_or(1.0,|d|d.scale(1.0));
+        let bounds=display.map(|d|d.bounds);
+        let slot=self.taskbar_drop.or(self.taskbar_slot).filter(|s|bounds.is_none_or(|b|
+            s.bar.left>=b.left && s.bar.right<=b.right && (s.bar.bottom-b.bottom).abs()<=2));
+        let bar=slot.map(|s|s.bar).or_else(||{
+            // During a monitor handoff Explorer needs a moment to report a
+            // new gap. Use its work area only to maintain an existing drag.
+            let d=display.filter(|d|was && d.auto_bottom==0 && d.work.bottom<d.bounds.bottom)?;
+            Some(crate::display_layout::Bounds{top:d.work.bottom,..d.bounds})
         });
-        let Some(slot) = inside else {
-            self.settings.taskbar = false;
+        let Some(bar)=bar else{
+            if was && self.taskbar_drop.is_none() && self.taskbar_slot.is_none() &&
+                drag.from.is_some_and(|(_,y)|y-point.1<(84.*scale) as i32) {return true;}
+            self.settings.taskbar=false;
             return false;
         };
-        // 放回自动选中的空位时保持自动。
-        if self.settings.taskbar_spot != model::TaskbarSpot::Auto
-            || !(slot.left..=slot.right).contains(&point.0)
-        {
-            self.settings.taskbar_spot = if point.0 < slot.split {
-                model::TaskbarSpot::Left
-            } else {
-                model::TaskbarSpot::Tray
-            };
+        let rise=((bar.bottom-bar.top) as f32*1.45).max(64.*scale).round() as i32;
+        let top=bar.top-if was {rise}else{0};
+        if !(bar.left..bar.right).contains(&point.0) || !(top..=bar.bottom).contains(&point.1){
+            self.settings.taskbar=false;
+            drag.grip_x=0.;
+            return false;
         }
+        let width=(bar.right-bar.left).max(1) as f32;
+        let x = (point.0 - bar.left) as f32 - drag.grip_x;
+        let mid = width * 0.5;
+        let range = if was && self.center_locked { 16. } else { 8. };
+        let centered = !drag.speed.fast() && (x - mid).abs() <= range * ppp && slot.is_some_and(|slot| {
+            let half = self.taskbar_desired_width() * ppp * 0.5;
+            let center = bar.left as f32 + mid;
+            center - half >= slot.left as f32 && center + half <= slot.right as f32
+        });
+        if centered && (!was || !self.center_locked) {
+            self.acknowledge(snap_feedback::Target::Taskbar);
+        } else if !centered {
+            self.snap_pulse = None;
+        }
+        self.settings.taskbar_spot = model::TaskbarSpot::from_fraction(if centered { 0.5 } else { x / width });
+        self.settings.player.floating_position = None;
         self.settings.dock = model::Dock::Bottom;
         self.settings.taskbar = true;
         self.settings.island_offset = 0;
         self.drag_glide = None;
-        self.center_locked = false;
+        self.center_locked = centered;
         if !was {
             let (bw, bh) = self.base_size();
             self.w.snap(bw);
@@ -2807,7 +2799,15 @@ impl App {
             original: (self.dock(), offset),
             taskbar: (self.settings.taskbar, self.settings.taskbar_spot),
             from: self.grab_cursor,
-            moved: !self.settings.in_taskbar(),
+            grip_x: 0.,
+            grip: if self.side() || self.open && self.last_music_home.is_none() {
+                Vec2::ZERO
+            } else {
+                start - self.last_music_home.unwrap_or(self.last_island).center()
+            },
+            original_float: self.settings.player.floating_position,
+            speed: drag_motion::PointerSpeed::new(self.grab_cursor
+                .map_or(start,|(x,y)|Pos2::new(x as f32,y as f32)),self.t-self.dt as f64),
         });
         let mut glide = anim::Spring::new(offset as f32, GLIDE_FOLLOW.0, GLIDE_FOLLOW.1);
         if let Some(g) = self.drag_glide {
@@ -2815,8 +2815,13 @@ impl App {
             glide.vel = g.vel;
         }
         self.drag_glide = Some(glide);
-        // 本来就在中间：直接显示已居中，不重复扫光。
-        self.center_locked = offset == 0;
+        // A grab at an already centered position must not replay the cue.
+        self.snap_pulse = None;
+        self.center_locked = if self.settings.in_taskbar() {
+            self.settings.taskbar_spot.fraction() == Some(0.5)
+        } else {
+            !self.floating() && offset == 0
+        };
         // 拿起时给一点初速度，按下后立刻有反馈。
         self.drag_lift.vel = self.drag_lift.vel.max(4.0);
     }
@@ -3007,7 +3012,7 @@ impl App {
         }
         // 跳转后先用本地目标位置显示；播放器回报追上了、换歌了或超时就交还真实位置。
         let seek_done = self.music_seek_ui.as_ref().is_some_and(|(target, title)| {
-            (self.media.duration > 0.0 && (self.media.position - *target).abs() < 1.5)
+            (self.media.duration > 0.0 && (self.media.position - *target).abs() < 0.35)
                 || self.t >= self.music_seek_quiet_until
                 || &self.media.title != title
         });
@@ -3030,6 +3035,7 @@ impl App {
             self.music_volume_open = false;
             self.media = NowPlaying::default();
             self.media_anchor = (String::new(), 0.0, 0.0, false);
+            self.progress_tint = None;
             if self.music_artwork.take().is_some() { music_player::cover_texture::release(ctx); }
             self.hold_open = false;
             self.ly = LyricsState::default();
@@ -3055,7 +3061,7 @@ impl App {
         if m.playing {
             let (_, pos, _, _) = &self.media_anchor;
             np.position = if let Some(sampled) = m.sampled_at {
-                m.position + sampled.elapsed().as_secs_f64()
+                m.projected(sampled.elapsed().as_secs_f64())
             } else {
                 *pos
             };
@@ -3070,6 +3076,7 @@ impl App {
             || differs(&self.media.artist, &np.artist)
             || differs(&self.media.album, &np.album);
         if self.media.source != np.source || other_song || changed {
+            self.music_signal.reset(self.media.source == np.source);
             self.ly = LyricsState::default();
             self.music_seek_ui = None;
             self.music_restart_at = None;
@@ -3088,9 +3095,11 @@ impl App {
                 .is_some_and(|(old, _)| std::sync::Arc::ptr_eq(old, image))
             {
                 if self.music_artwork.is_some() { music_player::cover_texture::release(ctx); }
+                self.progress_tint = crate::fluid::ProgressTint::sample(image);
                 self.music_artwork = Some((image.clone(), music_player::cover_texture::preview(ctx, image)));
             }
         } else if self.music_artwork.take().is_some() {
+            self.progress_tint = None;
             music_player::cover_texture::release(ctx);
         }
     }
@@ -3100,7 +3109,7 @@ impl App {
             self.ly = LyricsState::default();
             return;
         }
-        if !self.show_lyrics && !self.settings.island_lyrics {
+        if !self.show_lyrics && !self.settings.island_lyrics && !self.full_player_open() {
             self.ly = LyricsState::default();
             return;
         }
@@ -3150,6 +3159,7 @@ impl App {
             }
             if let Some(lyrics) = found {
                 self.ly.accents.take();
+                self.ly.sync = Default::default();
                 self.ly.lyrics = Some(lyrics);
                 self.ly.loading = false;
                 self.ly.error = None;
@@ -3173,6 +3183,7 @@ impl App {
                             self.ly.retry_at = Some(self.t + 5.0);
                         }
                         self.ly.accents.take();
+                        self.ly.sync = Default::default();
                         self.ly.lyrics = Some(l);
                     }
                     Err(error) => {

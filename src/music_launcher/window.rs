@@ -59,8 +59,8 @@ fn find(source:&str)->Option<HWND>{
     if !super::can_open(source){return None;}
     let exe=crate::music_volume::executable(source);
     let apple=crate::smtc::apple_music::is_source(source);
-    let pids=if apple {Some(player_process::pids_named("AppleMusic.exe"))}else{exe.as_deref().map(player_process::pids_named)};
-    if pids.as_ref().is_some_and(Vec::is_empty){return None;}
+    let pids=player_process::pids_named(&crate::music_volume::process_exe(source)?);
+    if pids.is_empty(){return None;}
     let known=super::player_index(exe.as_deref().unwrap_or(source)).is_some();
     unsafe extern "system" fn collect(window:HWND,data:LPARAM)->BOOL {
         (*(data.0 as *mut Vec<HWND>)).push(window);
@@ -71,7 +71,7 @@ fn find(source:&str)->Option<HWND>{
     let mut candidates=Vec::new();
     for window in windows {
         let pid=window_pid(window);
-        if pids.as_ref().is_some_and(|ids|!ids.contains(&pid)){continue;}
+        if !pids.contains(&pid){continue;}
         let Some(primary)=(unsafe{frame(window,exe.as_deref(),known)})else{continue;};
         if matches_source(pid,source,exe.as_deref()){
             if apple && !unsafe{IsWindowVisible(window).as_bool()}{continue;}

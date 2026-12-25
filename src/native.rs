@@ -1137,6 +1137,10 @@ impl Window {
     /// `lane` 是任务栏模式的画布中线（物理像素）和画布高度（逻辑点），给出时不使用 `offset` 和 `shift`。
     /// `shift` 是 OLED 像素偏移的位移（物理像素），按当前停靠画面的屏幕余量收窄后叠加。
     pub fn place_on_display(&mut self, scale:f32, bounds:crate::display_layout::Bounds, offset:f32, dock:crate::model::Dock, shift:(i32,i32), canvas:crate::display_layout::Canvas, lane:Option<(i32,f32)>)->bool {
+        self.place_anchored(scale,bounds,offset,dock,shift,canvas,lane,None,false)
+    }
+
+    pub fn place_anchored(&mut self, scale:f32, bounds:crate::display_layout::Bounds, offset:f32, dock:crate::model::Dock, shift:(i32,i32), canvas:crate::display_layout::Canvas, lane:Option<(i32,f32)>, floating:Option<(i32,i32)>, reanchor:bool)->bool {
         unsafe {
             let horizontal_width=canvas.width;
             // 顶部：水平居中 + 水平偏移；左右：贴边 + 竖直偏移，画布换成竖向的大小。
@@ -1151,7 +1155,9 @@ impl Window {
             let (back,forth)=crate::display_layout::shift_slack(bounds,scale,half,offset,dock);
             let (dx,dy)=(shift.0.clamp(-back,forth),shift.1.clamp(-back,forth));
             let canvas_height=lane.map_or(canvas.height,|(_,height)|height);
-            let (x,y)=if let Some((center,_))=lane {
+            let (x,y)=if let Some((cx,cy))=floating {
+                (cx-(horizontal_width*scale*0.5).round() as i32,cy-(canvas_height*scale*0.5).round() as i32)
+            } else if let Some((center,_))=lane {
                 (center-(horizontal_width*scale/2.0).round() as i32,bounds.bottom-(canvas_height*scale).round() as i32)
             } else if dock.is_side() {(x,y+dy)} else {(x+dx,y)};
             let (canvas_w,canvas_h)=if dock.is_side() {canvas.side}
@@ -1168,11 +1174,12 @@ impl Window {
             if moved||resized {
                 let flags=SWP_NOACTIVATE|SWP_NOZORDER|if resized{SET_WINDOW_POS_FLAGS(0)}else{SWP_NOSIZE};
                 if SetWindowPos(self.hwnd,None,x,y,w,h,flags).is_err(){return false;}
-                if !dock.is_side() && offset == 0.0 && self.crop.applied.is_none()
+                let widened = !dock.is_side() && offset == 0.0 && self.crop.applied.is_none()
                     && w > old_size.0 && h == old_size.1 && current.top == y
-                    && ((current.left - x) - (w - old_size.0) / 2).abs() <= 1 {
+                    && ((current.left - x) - (w - old_size.0) / 2).abs() <= 1;
+                if reanchor || widened {
                     if let Layering::Active(layered) = &mut self.layering {
-                        layered.keep_frame_position_after_widening(x - current.left);
+                        layered.keep_previous_frame(x - current.left, y - current.top);
                     }
                 }
             }
@@ -1755,6 +1762,10 @@ impl Drop for Window {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "native_motion_test.rs"]
+mod native_motion_test;
 
 #[cfg(test)]
 mod tests {
@@ -2372,7 +2383,9 @@ mod tests {
     fn mouse_passthrough_yields_native_hits_and_restores_them_with_or_without_layered_display() {
         let _guard=NATIVE_STATE_LOCK.lock().unwrap_or_else(|e|e.into_inner());
         unsafe {
-            let create=||CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE|WS_EX_TOPMOST,windows::core::w!("BUTTON"),windows::core::w!(""),WS_POPUP|WS_VISIBLE,80,80,80,32,None,None,None,None).unwrap();
+            // Visible for Win32 hit testing, outside every attached display.
+            let (left, top) = (GetSystemMetrics(SM_XVIRTUALSCREEN) - 640, GetSystemMetrics(SM_YVIRTUALSCREEN) - 480);
+            let create=||CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE|WS_EX_TOPMOST,windows::core::w!("BUTTON"),windows::core::w!(""),WS_POPUP|WS_VISIBLE,left,top,80,32,None,None,None,None).unwrap();
             for layered_display in [false, true] {
                 let tab=create();
                 let island=create();
@@ -2400,10 +2413,10 @@ mod tests {
                 assert!(!native.holding_through_strip());
                 native.update(region,(0.0,0.0,0.0,0.0),None,None,false,1.0,false,false,None);
                 let display_stayed_visible = display.is_none_or(|hwnd| IsWindowVisible(hwnd).as_bool());
-                let center=find(120,84);
-                let margin=find(130,96);
+                let center=find(left+40,top+4);
+                let margin=find(left+50,top+16);
                 native.update(region,region,None,None,false,1.0,false,true,None);
-                let panel=find(120,84);
+                let panel=find(left+40,top+4);
                 drop(native);
                 let _=DestroyWindow(island);
                 let _=DestroyWindow(tab);
@@ -2430,9 +2443,6 @@ mod tests {
     fn hold_click_through_keeps_native_hit_ownership_until_mouse_up() {
         let _guard = NATIVE_STATE_LOCK.lock().unwrap_or_else(|error| error.into_inner());
         unsafe {
-            let create = || CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
-                windows::core::w!("BUTTON"), None, WS_POPUP | WS_VISIBLE,
-                80, 80, 80, 32, None, None, None, None).unwrap();
             let external = std::env::var("DAOZAI_HOLD_TEST_UNDERLAY_PID").ok().map(|pid| {
                 let below = FindWindowW(windows::core::w!("BUTTON"), windows::core::w!("DaozaiHoldTestUnderlay")).unwrap();
                 let mut owner = 0;
@@ -2441,6 +2451,16 @@ mod tests {
                 assert_ne!(owner, GetCurrentProcessId());
                 below
             });
+            let (left, top) = if let Some(below) = external {
+                let mut r = RECT::default();
+                GetWindowRect(below, &mut r).unwrap();
+                (r.left, r.top)
+            } else {
+                (GetSystemMetrics(SM_XVIRTUALSCREEN) - 640, GetSystemMetrics(SM_YVIRTUALSCREEN) - 480)
+            };
+            let create = || CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
+                windows::core::w!("BUTTON"), None, WS_POPUP | WS_VISIBLE,
+                left, top, 80, 32, None, None, None, None).unwrap();
             for layered in [false, true] {
                 let below = external.unwrap_or_else(create);
                 let backdrop = create();
@@ -2455,7 +2475,7 @@ mod tests {
                     backdrop: Some(backdrop),
                     ..Default::default()
                 });
-                let hit = || WindowFromPoint(POINT { x: 110, y: 90 });
+                let hit = || WindowFromPoint(POINT { x: left + 30, y: top + 10 });
                 assert_eq!(hit(), island);
                 click_through_key_changed(VK_LMENU.0.into(), true);
                 assert_eq!(hit(), island, "默认关闭时 Alt 不应改写点击目标");

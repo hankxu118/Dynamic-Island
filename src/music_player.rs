@@ -5,6 +5,8 @@ use super::*;
 #[path="single_lyric_panel.rs"] mod single;
 #[path="cover_texture.rs"] pub(super) mod cover_texture;
 #[path="side_music_capsule.rs"] mod side_music;
+#[path="full_player.rs"] mod full_player;
+pub(crate) use full_player::FullPlayer;
 pub(super) const SINGLE_W:f32=single::WIDTH;
 pub(super) const SINGLE_H:f32=single::HEIGHT;
 
@@ -78,7 +80,7 @@ impl App {
 
     // Carry the cover hue into the expanded desktop card, reducing it beneath the lyrics.
     pub(super) fn sleeve_ground(&self,base:Color32,x:f32,y:f32)->Color32 {
-        if !self.open || !self.show_lyrics || !self.media.is_music() || !self.settings.player.album_color {
+        if !self.open || !self.show_lyrics || !self.media.is_music() || !self.settings.player.album_color || self.music_artwork.is_none() {
             return base;
         }
         let strength=0.09+0.22*(1.-x.clamp(0.,1.))+0.035*(1.-y.clamp(0.,1.));
@@ -99,21 +101,66 @@ impl App {
         Color32::from_rgb(v(r),v(g),v(b))
     }
 
+    // The taskbar home and its open card share this reveal. Only the space
+    // reserved inside the surface changes, never the native window bounds.
+    fn meter_fraction(&self,c:&Card)->f32 {
+        let visible=self.music_signal.meter_visible();
+        let ctx=c.ui.ctx();
+        if !motion::enabled(ctx) {return if visible {1.}else{0.};}
+        ctx.animate_bool_with_time(egui::Id::new("island-meter-available"),visible,0.18)
+    }
+
+    /// Use the same fixed 23 level followers as the small header. This only
+    /// changes their geometry. No second meter, clock-driven animation or audio.
+    fn interlude_meter(&self,c:&Card,left:f32,cy:f32,width:f32,height:f32,visible:f32) {
+        let zone=Rect::from_min_size(egui::pos2(left,cy-height*0.5),egui::vec2(width,height));
+        self.interlude_bars(c,zone,false,visible);
+    }
+
+    fn interlude_bars(&self,c:&Card,zone:Rect,vertical:bool,visible:f32) {
+        if visible<=0.001 || !zone.is_positive() {return;}
+        let wave=c.faded(visible);
+        let moving=self.media.playing && motion::enabled(c.ui.ctx());
+        let (length,height)=if vertical {(zone.height(),zone.width())}else{(zone.width(),zone.height())};
+        // On narrow taskbars sample the full signal at fewer points.
+        let count=((length/4.0) as usize).clamp(5,23);
+        let pitch=length/count as f32;
+        let thickness=(pitch*0.52).clamp(1.5,5.).min(pitch*0.8);
+        for i in 0..count {
+            let index=(i*22+(count-1)/2)/(count-1);
+            let amplitude=if moving {self.music_signal.bar(index,23)}else{0.};
+            let h=thickness+amplitude*(height-thickness).max(0.);
+            let along=(i as f32+0.5)*pitch-thickness*0.5;
+            let fade=1.-(index as f32-11.).abs()/16.;
+            let ink=Color32::from_white_alpha((112.+137.*fade) as u8);
+            if vertical {
+                wave.fill(zone.center().x-h*0.5,zone.top()+along,h,thickness,thickness*0.5,ink);
+            }else{
+                wave.fill(zone.left()+along,zone.center().y-h*0.5,thickness,h,thickness*0.5,ink);
+            }
+        }
+    }
+
     fn island_meter(&self,c:&Card,x:f32,y:f32,scale:f32) {
+        let fraction=self.meter_fraction(c);
+        if fraction<=0.001 {return;}
+        let c=c.faded(fraction);
+        let scale=scale*fraction;
         let live=self.media.playing && motion::enabled(c.ui.ctx());
-        for (i,peak) in [7.,12.,9.,14.,7.].into_iter().enumerate(){
+        for i in 0..5 {
             let f=i as f32;
-            let phase=self.t as f32*(4.5+f*0.4)+f*1.9;
-            let h=if !self.media.playing {2.2}else if !live{peak}else{3.+(peak-3.)*(0.5+0.5*phase.sin())};
+            let h=2.2+if live {self.music_signal.bar(i,5)*11.8}else{0.};
             c.fill(x+((f-2.)*4.4-1.1)*scale,y-h*0.5*scale,2.2*scale,h*scale,1.1*scale,
-                if self.media.playing{Color32::from_rgb(92,207,196)}else{Color32::from_white_alpha(158)});
+                if self.media.playing{theme::control_accent(true)}else{Color32::from_white_alpha(158)});
         }
     }
 
     fn island_cover(&self, c:&Card, x:f32, y:f32, size:f32) {
         let radius=(size*0.18).round().clamp(3.0,12.0);
         if let Some((image,texture))=&self.music_artwork {
-            let (texture,uv)=cover_texture::sized(c.ui.ctx(),image,texture,size*c.s,false);
+            let large=size>40.;
+            let points=if large && self.card_resize.is_some(){size*2.}else{size*c.s};
+            let (texture,uv)=cover_texture::sized(c.ui.ctx(),image,texture,points,large);
             c.painter.add(egui::epaint::RectShape::filled(c.rect(x,y,size,size),radius*c.s,Color32::WHITE)
                 .with_texture(texture,uv));
         } else {
@@ -122,8 +169,34 @@ impl App {
         }
     }
 
+    pub(crate) fn music_progress_color(&self) -> Color32 {
+        let dark = self.settings.player.album_color || self.effective_skin() != model::Skin::Cream;
+        if self.settings.player.progress_album_color {
+            if let Some(tint) = self.progress_tint {
+                return if self.settings.player.album_color { tint.on_album }
+                    else if dark { tint.dark } else { tint.light };
+            }
+        }
+        theme::control_accent(dark)
+    }
+
+    // Our exact swatch is already contrast-adjusted. Exclude this span from
+    // the light skin pass, which would otherwise recolor blue artwork.
+    pub(crate) fn paint_music_progress(&self, c: &Card, paint: impl FnOnce(Color32,Color32)) {
+        let layer = c.painter.layer_id();
+        let ctx = c.ui.ctx();
+        let mark = self.skin_palette().map(|_| crate::skin_paint::shape_count(ctx, layer));
+        let ink=self.music_progress_color();
+        let album=self.settings.player.album_color;
+        let dark=album || self.effective_skin()!=model::Skin::Cream;
+        paint(ink,crate::fluid::ProgressTint::rail(ink,dark,album && self.progress_tint.is_some()));
+        if let Some(from) = mark {
+            crate::skin_paint::tone_since(ctx, layer, from, |color,_| color);
+        }
+    }
+
     fn island_seek(&mut self, seconds:f64, cmds:&mut Vec<Cmd>) {
-        if !seconds.is_finite() || self.media.duration<=0.0 {return;}
+        if !seconds.is_finite() || !self.media.duration.is_finite() || self.media.duration<=0.0 {return;}
         let seconds=seconds.clamp(0.0,self.media.duration);
         self.music_seek_ui=Some((seconds,self.media.title.clone()));
         self.music_seek_quiet_until=self.t+2.5;
@@ -159,20 +232,18 @@ impl App {
         let progress=if duration>0.0 {(pos/duration).clamp(0.0,1.0) as f32}else{0.0};
         let desktop=!compact && self.show_lyrics;
         let track=if compact {2.0+hover}else if desktop {3.0+2.0*hover}else{4.0+2.0*hover};
-        let ink=if !desktop {Color32::from_rgb(92,207,196)}
-            else if self.settings.player.album_color {self.fluid.tint_color(0.77)}else{theme::WHITE};
-        c.fill(x,y-track*0.5,w,track,track*0.5,Color32::from_white_alpha(58));
-        if progress>0.0 {c.fill(x,y-track*0.5,w*progress,track,track*0.5,ink);}
+        self.paint_music_progress(c, |ink,rail| {
+            c.fill(x,y-track*0.5,w,track,track*0.5,rail);
+            if progress>0.0 {c.fill(x,y-track*0.5,w*progress,track,track*0.5,ink);}
+            if preview.is_none() && hover>0.01 {c.circle(x+w*progress,y,(if compact{3.0}else{4.5})*hover,ink);}
+        });
         if let Some(fraction)=preview {
-            let delta=(fraction-progress).abs();
-            if delta*w>1.0 {
-                c.fill(x+progress.min(fraction)*w,y-track*0.5,w*delta,track,track*0.5,Color32::from_white_alpha(74));
-            }
+            // The hover thumb shows the preview. Preserve the two colors on
+            // either side of the actual playhead, even while hovering.
             c.circle(x+w*fraction,y,if desktop{3.5+hover}else{4.5+1.5*hover},theme::WHITE);
             // Discard sub-millisecond error from local-to-screen roundtrips.
             return (duration*fraction as f64*1000.0).round()/1000.0;
         }
-        if hover>0.01 {c.circle(x+w*progress,y,(if compact{3.0}else{4.5})*hover,ink);}
         pos
     }
 
@@ -255,32 +326,108 @@ impl App {
             }
             return;
         }
-        if self.side(){self.side_music_capsule(&c,w,panel.height());return;}
+        if self.side(){self.side_music_capsule(&c,w,panel.height(),cmds);return;}
         if self.taskbar_lane.is_some() && !self.media.title.is_empty() && w>=54.0 {
             self.taskbar_music(&c,w,cy,inside,cmds);return;
         }
         if w<56.0 {
-            if w>=24.0 {self.island_cover(&c,w*0.5-10.0,cy-10.0,20.0);}
+            if w>=24.0 && !self.settings.player.hide_cover {
+                self.island_cover(&c,w*0.5-10.0,cy-10.0,20.0);
+            }else if w>=25. {
+                if self.meter_fraction(&c)>0.001 {self.island_meter(&c,w*0.5,cy,0.8);}
+                else {crate::paint::note(&c,w*0.5,cy,13.,theme::WHITE);}
+            }
             return;
         }
         let layout=if self.rounded_music_capsule(){[10.,20.,38.,22.]}else{[5.,21.,34.,19.]};
         self.horizontal_caption(&c,cy,w,inside,layout,cmds);
     }
 
+    fn lyric_weight(&self) -> W {
+        theme::lyric_weight(self.settings.player.bold_lyrics)
+    }
+
+    // Keep the sung text at full ink. Small type needs a slightly brighter
+    // resting tone, and dark text on a paper surface needs more coverage.
+    fn lyric_rest_opacity(&self, small: bool) -> f32 {
+        let light = self.effective_skin() == model::Skin::Cream && !self.settings.player.album_color;
+        match (light, small) {
+            (true, true) => 0.51,
+            (true, false) => 0.46,
+            (false, true) => 0.42,
+            (false, false) => 0.36,
+        }
+    }
+
+    // True when the lyric area already contains the meter. Keep the same
+    // scrubber and transport hit boxes across the entire gap.
+    fn compact_caption(&mut self,c:&Card,x:f32,cy:f32,width:f32,progress:bool,cmds:&mut Vec<Cmd>)->bool {
+        if width>=24. && self.island_interlude() {
+            let visible=self.meter_fraction(c);
+            if visible>0.001 {
+                let length=width.min(138.);
+                let (mid,height)=if progress {(cy-2.5,14.)}else{(cy,17.)};
+                self.interlude_meter(c,x+(width-length)*0.5,mid,length,height,visible);
+                return true;
+            }
+        }
+        self.moving_caption(c,x,cy,width,progress,None);
+        if !c.live || width<=0.0 {return false;}
+        let Some((_,text))=self.island_lyric() else {return false;};
+        // Reserve cy+3.5 and below for the scrubber. Empty space still opens the card.
+        let w=if text.len()>crate::lyrics_style::STYLED_TEXT_LIMIT {width}
+            else {width.min(c.text_w(text,13.0,self.lyric_weight())+3.0)};
+        let area=Rect::from_min_max(Pos2::new(x,cy-11.0),Pos2::new(x+w,cy+if progress{3.0}else{10.0}));
+        self.compact_lyric_hit(c,area,cmds);
+        false
+    }
+
+    fn compact_lyric_hit(&mut self,c:&Card,area:Rect,cmds:&mut Vec<Cmd>) {
+        if !c.live || !area.is_positive() || self.position_drag.is_some() ||
+            !self.media.duration.is_finite() || self.media.duration<=0.0 { return; }
+        let Some((index,_))=self.island_lyric() else {return;};
+        let Some(line)=self.ly.lyrics.as_ref().and_then(|l|l.lines.get(index)) else {return;};
+        let at=line.t;
+        if !at.is_finite() {return;}
+        let id=("compact-lyric",&self.media.source,&self.ly.key,&self.media.album,self.media.song_id,index,at.to_bits());
+        let hit=c.hit(area.left(),area.top(),area.width(),area.height(),id)
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        self.compact_lyric_rect=Some(hit.interact_rect);
+        let mouse=hit.clicked() && hit.interact_pointer_pos().is_some_and(|p|hit.interact_rect.contains(p));
+        let tap=self.touch_tap.is_some_and(|p|hit.interact_rect.contains(p));
+        if mouse || tap {
+            self.touch_open_tap_pending=false;
+            if !self.open {self.hover_lock=true;}
+            self.seek_lyric(at,cmds);
+        }
+    }
+
+    fn seek_lyric(&mut self,at:f32,cmds:&mut Vec<Cmd>) {
+        // Inverse of lyric_position(), including the user's sync offset.
+        self.island_seek(at as f64 + self.lyric_delay_seconds(),cmds);
+    }
+
     fn horizontal_caption(&mut self,c:&Card,cy:f32,w:f32,inside:bool,[inset,size,x,meter]:[f32;4],cmds:&mut Vec<Cmd>){
-        self.island_cover(c,inset,cy-size*0.5,size);
+        let x=if self.settings.player.hide_cover { (inset+4.).max(12.) } else {
+            self.island_cover(c,inset,cy-size*0.5,size);
+            x
+        };
         let full=w>=175.0;
         let controls=self.settings.player.controls && w>=90.0 && (inside || !self.media.playing);
         let show_all=full && inside;
         // Keep a stable seek track while dragging across the bottom of the capsule.
-        let end=if controls && show_all {w-84.0}else if w>=90.0 {w-meter-17.0}else{w-8.0};
+        let end=if controls && show_all {w-84.0}else if w>=90.0 {
+            let reserve=if controls {1.}else{self.meter_fraction(c)};
+            let margin=inset+4.;
+            w-margin-(meter+17.-margin)*reserve
+        }else{w-8.0};
         let width=(end-x).max(0.0);
         let progress=self.settings.player.progress && self.media.duration>0.0 && width>=45.0;
-        self.moving_caption(c,x,cy,width,progress,None);
+        let wave=self.compact_caption(c,x,cy,width,progress,cmds);
         if progress {self.island_scrubber(c,x,cy+8.0,width,true,cmds);}
         if controls {
             self.island_controls(c,if show_all {w-44.0}else{w-19.0},cy,true,show_all,cmds);
-        }else if w>=90.0 {
+        }else if !wave && w>=90.0 {
             self.island_meter(c,w-meter,cy,1.0);
         }
     }
@@ -343,21 +490,27 @@ impl App {
     }
 
     fn taskbar_music(&mut self,c:&Card,w:f32,cy:f32,hover:bool,cmds:&mut Vec<Cmd>){
-        let show=self.settings.player.controls && hover && w>=85.0;
-        let tiny=w<130.0;
-        if !show || !tiny {
-            let round=self.rounded_music_capsule();
-            let art=if round {(2.0*cy-10.0).clamp(12.,20.)}else{(2.0*cy-6.0).clamp(16.,26.)};
-            self.island_cover(c,if round{10.0}else{3.0},cy-art*0.5,art);
+        let hidden=self.settings.player.hide_cover;
+        let show=self.settings.player.controls && hover && w>=72.;
+        let full=w>=if hidden{102.}else{130.};
+        let round=self.rounded_music_capsule();
+        let left=if round{10.0}else{3.0};
+        let art=if round {(2.0*cy-10.0).clamp(12.,20.)}else{(2.0*cy-6.0).clamp(16.,26.)};
+        if !hidden {
+            self.island_cover(c,left,cy-art*0.5,art);
+            // Resident and flyout are live at the same time. Their independent
+            // IDs share one hold state, never a captured press.
+            self.hold_target(c,left-2.,cy-art*0.5-2.,art+4.,art+4.,None,"island-home-hold");
         }
-        if w>=165.0 {
-            let text_w=w-if show {128.0}else{76.0};
-            self.moving_caption(c,40.0,cy,text_w,false,None);
-        }
-        if show { self.island_controls(c,if tiny{w*0.5}else{w-44.0},cy,true,true,cmds); }
-        else if w>66.0 {
-            self.island_meter(c,w-20.,cy,1.);
-        }
+        let x=if hidden {if round{13.}else{6.}}else{40.};
+        let meter=w>66.;
+        let right=if show && full {88.}else if show {36.}else if meter {
+            let margin=if round {12.}else{7.};
+            margin+(36.-margin)*self.meter_fraction(c)
+        }else{4.};
+        let wave=w-x-right>=26. && self.compact_caption(c,x,cy,w-x-right,false,cmds);
+        if show {self.island_controls(c,if full{w-44.}else{w-19.},cy,true,full,cmds);}
+        else if meter && !wave {self.island_meter(c,w-20.,cy,1.);}
     }
 
     /// A click is a hold toggle, a drag changes placement. Never start from the seek/volume lanes.
@@ -368,16 +521,22 @@ impl App {
         if pressed {
             start=origin.filter(|&p| {
                 if let Some(bar)=home.filter(|bar|bar.contains(p)){
-                    return self.music_clock() || !self.settings.player.controls || bar.width()<85.0 ||
-                        bar.width()>=130.0 && p.x<bar.right()-88.0;
+                    let full=bar.width()>=if self.settings.player.hide_cover{102.}else{130.};
+                    let controls=if full{88.}else{34.};
+                    return self.music_clock() || !self.settings.player.controls || bar.width()<72. ||
+                        p.x<bar.right()-controls;
                 }
                 if !hit.contains(p) || !self.last_island.contains(p){return false;}
-                let q=p-self.last_island.min;
+                let mut q=p-self.last_island.min;
+                if home.is_some() && self.open {
+                    q*=self.panel_width()/self.last_island.width().max(1.);
+                }
                 if !self.open {
                     if self.music_clock() || self.side(){return true;}
                     let w=self.last_island.width();
                     return (q.x<33.0 || q.x<w-88.0) && (self.taskbar_lane.is_some() || q.y<self.last_island.height()-10.0)
                 }
+                if self.settings.player.hide_cover {return q.y<if self.show_lyrics{41.}else{53.};}
                 if !self.show_lyrics {return q.x<105.0 || q.y<28.0;}
                 q.x<186.0 && q.y<124.0 || q.x>=186.0 && q.y<43.0
             });
@@ -389,6 +548,9 @@ impl App {
         if let (Some(grab),Some(cursor),Some(screen))=(start,at,env.screen) {
             if grab.distance(cursor)>6.0 {
                 self.start_position_drag(grab,screen);
+                if let (Some(drag),Some(bar))=(&mut self.position_drag,home.filter(|bar|bar.contains(grab))){
+                    drag.grip_x=(grab.x-bar.center().x)*ctx.pixels_per_point();
+                }
                 start=None;
                 ctx.request_repaint();
             }
@@ -397,16 +559,20 @@ impl App {
     }
 
     fn cover_hold(&mut self,c:&Card,x:f32,y:f32,edge:f32,title:Option<Rect>)->bool{
+        self.hold_target(c,x,y,edge,edge,title,"island-art-hold")
+    }
+
+    fn hold_target(&mut self,c:&Card,x:f32,y:f32,w:f32,h:f32,title:Option<Rect>,id:&'static str)->bool{
         if !c.live || c.painter.opacity()<0.95 {return false;}
         // winit maps Grab and Grabbing to the Windows four-way sizing cursor.
         // The cover remains clickable even when position is unlocked.
-        let hit=c.hit(x,y,edge,edge,("island-art-hold",&self.media.source,&self.media.title,&self.media.album))
+        let hit=c.hit(x,y,w,h,(id,&self.media.source,&self.media.title,&self.media.album))
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         let in_title=|p:Pos2|title.is_some_and(|area|area.contains(p));
         let clicked=hit.clicked() && !hit.interact_pointer_pos().is_some_and(in_title);
         let tapped=hit.enabled() && self.touch_tap.is_some_and(|at|hit.interact_rect.contains(at) && !in_title(at));
         if self.position_drag.is_none() && (clicked || tapped) {
-            self.hold_open=!self.hold_open;
+            self.album_click(&hit,id=="island-art-hold");
             self.hover_lock=false;
             self.leave_since=None;
             self.forced_open_until=0.0;
@@ -420,23 +586,26 @@ impl App {
         if !self.show_lyrics {
             // Compact player uses the same transport and typography. Retain
             // both lyric shortcuts and the native application's volume popup.
-            let down=self.cover_hold(c,12.,12.,116.,None);
+            let hidden=self.settings.player.hide_cover;
+            let left=if hidden{20.}else{144.};
+            let down=!hidden && self.cover_hold(c,12.,12.,116.,None);
             let pressed=c.ui.ctx().animate_bool_with_time(egui::Id::new("art-only-down"),down,
                 if motion::enabled(c.ui.ctx()){0.1}else{0.});
-            self.island_cover(&c.scaled(70.,70.,1.-pressed*0.015),12.,12.,116.);
-            let title=c.fit(&crate::rtl_text::display(&self.media.title),16.,W::Semibold,211.);
-            let artist=c.fit(&crate::rtl_text::display(&self.media.artist),12.5,W::Regular,211.);
+            if !hidden {self.island_cover(&c.scaled(70.,70.,1.-pressed*0.015),12.,12.,116.);}
+            let available=401.-46.*self.meter_fraction(c)-left;
+            let title=c.fit(&crate::rtl_text::display(&self.media.title),16.,W::Semibold,available);
+            let artist=c.fit(&crate::rtl_text::display(&self.media.artist),12.5,W::Regular,available);
             let y=if artist.is_empty(){33.}else{24.};
-            c.centered_text(144.,y,&title,16.,W::Semibold,theme::WHITE,H::Left);
-            self.player_title_hit(c,144.,y,c.text_w(&title,16.,W::Semibold),cmds);
-            c.centered_text(144.,44.,&artist,12.5,W::Regular,theme::GRAY,H::Left);
+            c.centered_text(left,y,&title,16.,W::Semibold,theme::WHITE,H::Left);
+            self.player_title_hit(c,left,y,c.text_w(&title,16.,W::Semibold),cmds);
+            c.centered_text(left,44.,&artist,12.5,W::Regular,theme::GRAY,H::Left);
             self.island_meter(c,388.,32.,1.);
             let total=if self.media.duration>0.{crate::pages::mmss(self.media.duration)}else{"--:--".into()};
             let gap=(c.text_w(&total,11.,W::Regular)+10.).max(41.);
-            let pos=self.island_scrubber(c,144.+gap,71.,257.-gap*2.,false,cmds);
-            c.centered_text(144.,71.,&crate::pages::mmss(pos),11.,W::Regular,theme::GRAY,H::Left);
+            let pos=self.island_scrubber(c,left+gap,71.,401.-left-gap*2.,false,cmds);
+            c.centered_text(left,71.,&crate::pages::mmss(pos),11.,W::Regular,theme::GRAY,H::Left);
             c.centered_text(401.,71.,&total,11.,W::Regular,theme::GRAY,H::Right);
-            self.island_controls(c,199.,108.,false,true,cmds);
+            self.island_controls(c,if hidden{102.}else{199.},108.,false,true,cmds);
             let lyric=c.hit(263.,93.,35.,30.,"m-lyr").on_hover_cursor(egui::CursorIcon::PointingHand);
             let label=crate::tr!("词","Lyrics");
             c.centered_text(280.5,108.,label,11.,W::Regular,if lyric.hovered(){theme::WHITE}else{theme::GRAY},H::Center);
@@ -448,7 +617,7 @@ impl App {
                 let btn=c.hit(300.,94.,64.,28.,"m-island-lyrics").on_hover_cursor(egui::CursorIcon::PointingHand);
                 c.fill(300.,96.,64.,24.,12.,Color32::from_white_alpha(if btn.hovered(){39}else{22}));
                 c.centered_text(332.,108.,crate::tr!("岛上歌词","Island lyrics"),10.,W::Regular,
-                    if on{Color32::from_rgb(92,207,196)}else{theme::GRAY},H::Center);
+                    if on{theme::control_accent(true)}else{theme::GRAY},H::Center);
                 if btn.clicked(){self.settings.island_lyrics=!on;self.settings.save();}
             }
             let speaker=c.hit(370.,93.,30.,30.,"m-volume").on_hover_cursor(egui::CursorIcon::PointingHand);

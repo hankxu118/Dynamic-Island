@@ -209,22 +209,32 @@ pub enum TaskbarSpot {
     Auto,
     Left,
     Tray,
+    /// Center in ten-thousandths of the target display, independent of DPI.
+    Free(u16),
 }
 
 impl TaskbarSpot {
     pub const ALL: [TaskbarSpot; 3] = [TaskbarSpot::Auto, TaskbarSpot::Left, TaskbarSpot::Tray];
-    pub fn key(self) -> &'static str {
+    pub fn key(self) -> String {
         match self {
-            Self::Auto => "auto",
-            Self::Left => "left",
-            Self::Tray => "tray",
+            Self::Auto => "auto".into(),
+            Self::Left => "left".into(),
+            Self::Tray => "tray".into(),
+            Self::Free(x) => format!("free:{}",x.min(10000)),
         }
+    }
+    pub fn from_fraction(x:f32)->Self {
+        Self::Free((x.clamp(0.,1.)*10000.).round() as u16)
+    }
+    pub fn fraction(self)->Option<f32> {
+        if let Self::Free(x)=self { Some(x.min(10000) as f32/10000.) } else {None}
     }
     pub fn parse(value: &str) -> Self {
         match value {
             "left" => Self::Left,
             "tray" => Self::Tray,
-            _ => Self::Auto,
+            _ => value.strip_prefix("free:").and_then(|v|v.parse::<u16>().ok())
+                .filter(|v|*v<=10000).map(Self::Free).unwrap_or(Self::Auto),
         }
     }
     pub fn label(self) -> &'static str {
@@ -232,6 +242,7 @@ impl TaskbarSpot {
             Self::Auto => crate::tr!("自动", "Auto"),
             Self::Left => crate::tr!("左侧", "Left"),
             Self::Tray => crate::tr!("托盘旁", "Near Tray"),
+            Self::Free(_) => crate::tr!("自定义", "Custom"),
         }
     }
 }
@@ -312,12 +323,20 @@ impl From<bool> for AutostartState {
 pub struct IslandMusic {
     pub enabled: bool,
     pub album_color: bool,
+    pub progress_album_color: bool,
     pub controls: bool,
     pub progress: bool,
     pub highlight: bool,
+    pub bold_lyrics: bool,
+    pub auto_lyric_sync: bool,
     pub multiline: bool,
     pub position_locked: bool,
-    pub round_capsule: bool,
+    pub hide_cover: bool,
+    /// The size of the expanded card only, as a percentage.
+    pub taskbar_card_scale: u32,
+    /// Optional floating centre in ten-thousandths of the monitor work area.
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub floating_position: Option<[u16;2]>,
     /// Preferences window only. Independent of the island's screen dock.
     pub settings_sidebar: bool,
     pub bar_width: u32,
@@ -325,9 +344,9 @@ pub struct IslandMusic {
 }
 
 impl IslandMusic {
-    /// Preserve the user's existing base width when switching end caps.
+    /// Keep the existing round pill dimensions across the style migration.
     pub fn capsule_width(&self) -> u32 {
-        self.bar_width.clamp(200, 400) + if self.round_capsule { 20 } else { 0 }
+        self.bar_width.clamp(200, 400) + 20
     }
 }
 
@@ -336,12 +355,17 @@ impl Default for IslandMusic {
         Self {
             enabled: true,
             album_color: true,
+            progress_album_color: true,
             controls: true,
             progress: true,
             highlight: true,
+            bold_lyrics: true,
+            auto_lyric_sync: true,
             multiline: false,
             position_locked: true,
-            round_capsule: false,
+            hide_cover: false,
+            taskbar_card_scale: 100,
+            floating_position: None,
             settings_sidebar: false,
             bar_width: 320,
             hide_idle: false,
@@ -507,6 +531,10 @@ impl Settings {
             s.island_lyrics = true;
         }
         s.player.bar_width = s.player.bar_width.clamp(200, 400);
+        s.player.taskbar_card_scale = s.player.taskbar_card_scale.clamp(80, 200);
+        s.player.floating_position=s.player.floating_position.filter(|p| {
+            !s.in_taskbar() && s.dock==Dock::Top && s.island_offset==0 && p.iter().all(|v|*v<=10000)
+        });
         if s.player.album_color {
             s.skin = Skin::Classic;
         }
@@ -526,7 +554,7 @@ impl Settings {
             ("dock".into(), self.dock.key().into()),
             ("taskbar".into(), (self.taskbar as u8).to_string()),
             ("taskbar_pill".into(), (self.taskbar_pill as u8).to_string()),
-            ("taskbar_spot".into(), self.taskbar_spot.key().into()),
+            ("taskbar_spot".into(), self.taskbar_spot.key()),
             (
                 "island_size".into(),
                 island_size_value(self.island_size).to_string(),

@@ -16,7 +16,8 @@ pub(super) fn surface(ui:&Ui)->Color32 { color(ui,0xffffff,0x212429) }
 pub(super) fn ink(ui:&Ui)->Color32 { color(ui,0x16181d,0xf1f2f4) }
 pub(super) fn secondary(ui:&Ui)->Color32 { color(ui,0x5a606b,0xa3a9b4) }
 /// Only for things that are on, sliders, focus and the landing spot.
-pub(super) fn accent(ui:&Ui)->Color32 { color(ui,0x0b6e69,0x5ccfc4) }
+/// Graphite on light surfaces, silver on dark ones.
+pub(super) fn accent(ui:&Ui)->Color32 { crate::theme::control_accent(ui.visuals().dark_mode) }
 pub(super) fn line(ui:&Ui)->Color32 { color(ui,0xe3e5e9,0x32363d) }
 /// Outlines that have to be seen, at 3:1 or better against a surface.
 pub(super) fn outline(ui:&Ui)->Color32 { color(ui,0x8a909b,0x6b717d) }
@@ -149,7 +150,7 @@ pub(super) fn reveal(ui:&Ui,rect:Rect,title:&str){
         ui.data_mut(|d|d.insert_temp(reveal_id(),state));
     }
     let strength=if still(){1.0}else{(age/0.15).clamp(0.0,1.0)*((1.6-age)/0.6).clamp(0.0,1.0)};
-    ui.painter().rect_filled(rect.expand2(vec2(8.0,-2.0)),8.0,color(ui,0xd5e2e4,0x37444a).gamma_multiply(strength));
+    ui.painter().rect_filled(rect.expand2(vec2(8.0,-2.0)),8.0,color(ui,0xdfe2e7,0x383d46).gamma_multiply(strength));
     ui.ctx().request_repaint();
 }
 
@@ -209,13 +210,19 @@ pub(super) fn toggle(ui:&mut Ui,value:&mut bool,name:&str)->Response {
     if response.clicked(){*value=!*value;response.mark_changed();}
     response.widget_info(||egui::WidgetInfo::selected(egui::WidgetType::Checkbox,ui.is_enabled(),*value,name));
     let track=Rect::from_center_size(hit.center(),vec2(44.0,24.0));
-    let off=if response.hovered(){color(ui,0x7a808b,0x7a808c)}else{outline(ui)};
-    ui.painter().rect_filled(track,12.0,if *value{accent(ui)}else{off});
+    if *value {
+        ui.painter().rect_filled(track,12.0,accent(ui));
+    }else{
+        // Off is a quiet, outlined track, so it never reads as a grey "on".
+        ui.painter().rect_filled(track,12.0,if response.hovered(){control_over(ui)}else{control(ui)});
+        ui.painter().rect_stroke(track,12.0,Stroke::new(1.5_f32,outline(ui)),StrokeKind::Inside);
+    }
     focus_ring(ui,track,12.0,&response);
     // The place of the knob tells the state without the colour.
     let x=if *value{track.right()-12.0}else{track.left()+12.0};
-    let knob=if *value{color(ui,0xffffff,0x17191d)}else{Color32::WHITE};
-    let radius=if response.is_pointer_button_down_on(){8.0}else{9.0};
+    let knob=if *value{color(ui,0xffffff,0x17191d)}else{secondary(ui)};
+    let size:f32=if *value{9.0}else{8.0};
+    let radius=if response.is_pointer_button_down_on(){size-1.0}else{size};
     ui.painter().circle_filled(pos2(x,track.center().y),radius,knob);
     response
 }
@@ -312,7 +319,7 @@ pub(super) fn slide(ui:&mut Ui,setting:&mut i32,min:i32,max:i32,step:i32,suffix:
     if res.has_focus() {p.circle_stroke(center,radius+2.5,Stroke::new(2.0_f32,accent(ui)));}
     p.circle_filled(center+vec2(0.0,1.0),radius+0.7,Color32::from_black_alpha(30));
     p.circle_filled(center,radius,if res.is_pointer_button_down_on(){Color32::from_gray(240)}else{Color32::WHITE});
-    p.circle_stroke(center,radius,Stroke::new(0.6_f32,Color32::from_black_alpha(34)));
+    p.circle_stroke(center,radius,Stroke::new(1.0_f32,outline(ui)));
     let value=ui.painter().layout_no_wrap(format!("{}{}",*setting,suffix),theme::font(13.0,W::Regular),secondary(ui));
     let at=snap(ui,pos2(r.right()-value.size().x,text_top(r.center().y,value.size().y,13.0)));
     ui.painter().galley(at,value,secondary(ui));

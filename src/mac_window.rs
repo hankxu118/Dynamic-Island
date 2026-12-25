@@ -15,7 +15,7 @@ const FORM_WIDTH:f32=720.0;
 /// The order in the island, by page id.
 const TABS:[usize;4]=[1,SETTINGS_TAB_APPEARANCE,SETTINGS_TAB_POSITION,0];
 
-/// Blue for the current label and focus, readable on the grey selection.
+/// Blue for the current label only, readable on the grey selection.
 fn blue_text(ui:&Ui)->Color32 {color(ui,0x005fc8,0x6bb8ff)}
 /// A brighter blue for the sidebar symbols.
 fn blue_icon(ui:&Ui)->Color32 {color(ui,0x0071e3,0x6bb8ff)}
@@ -52,26 +52,28 @@ const SETTINGS:&[(usize,&str,&str,&str)]=&[
     (1,"岛上歌词","Capsule lyrics","island"),
     (1,"展开时显示歌词","Expanded lyrics","滚动"),
     (1,"逐字高亮","Karaoke highlight","歌词 卡拉ok lyrics singing"),
+    (1,"歌词加粗","Bold lyrics","粗体 常规 字重 字体 font weight regular"),
+    (1,"自动校准歌词","Auto-sync lyrics","同步 对齐 补偿 automatic align calibrate correction"),
     (1,"时间偏移","Timing offset","歌词 同步 延迟 lyrics delay sync"),
     (1,"浏览器音乐","Browser music","浏览器媒体 网页 播放来源 media source"),
     (1,"音乐应用","Music apps","添加应用 播放来源 播放器 快捷入口 apple music player source"),
-    (SETTINGS_TAB_APPEARANCE,"胶囊外形","Capsule shape","圆角矩形 圆头 形状 样式 rounded rectangle pill style"),
+    (SETTINGS_TAB_APPEARANCE,"形状","Shape","外形 样式 胶囊 贴边 嵌入 任务栏 capsule pill notch embedded taskbar style"),
     (SETTINGS_TAB_APPEARANCE,"灵动岛配色","Island color","颜色 主题 皮肤 跟随封面 纯黑 纯白 album cover black white theme skin"),
     (SETTINGS_TAB_APPEARANCE,"整体大小","Size","缩放 尺寸 比例 自动 自适应 自定义 屏幕 scale auto adaptive custom"),
     (SETTINGS_TAB_APPEARANCE,"胶囊宽度","Capsule width","尺寸 size"),
     (SETTINGS_TAB_APPEARANCE,"快捷控制","Quick controls","上一首 下一首 播放 按钮 previous next transport"),
     (SETTINGS_TAB_APPEARANCE,"播放进度","Progress bar","进度条 seek"),
+    // Listed after the bar itself, which stays the first match for its name.
+    (SETTINGS_TAB_APPEARANCE,"进度条跟随封面","Match progress to artwork","播放进度 颜色 配色 专辑 progress bar color album cover"),
     (SETTINGS_TAB_APPEARANCE,"空闲时隐藏","Hide when idle","空闲隐藏 暂停 pause"),
     (SETTINGS_TAB_APPEARANCE,"导航布局","Navigation layout","顶部栏 左侧栏 侧边栏 顶栏 左栏 导航栏 选项卡 top bar sidebar tabs"),
     (SETTINGS_TAB_APPEARANCE,"设置窗口外观","Settings appearance","主题 浅色 深色 自动 theme light dark auto mode"),
     (SETTINGS_TAB_POSITION,"停靠位置","Dock position","顶部 底部 任务栏 置顶 top bottom taskbar placement"),
     (SETTINGS_TAB_POSITION,"左右两侧","Side edges","左侧 右侧 侧边 停靠 left right dock"),
     (SETTINGS_TAB_POSITION,"显示屏","Display","屏幕 显示器 主屏 跟随鼠标 monitor screen pointer"),
-    (SETTINGS_TAB_POSITION,"形状","Shape","胶囊 贴边 pill notch"),
     (SETTINGS_TAB_POSITION,"水平位置","Offset","水平偏移 居中 horizontal center"),
     (SETTINGS_TAB_POSITION,"垂直位置","Vertical offset","垂直偏移 居中 高度 center height"),
     (SETTINGS_TAB_POSITION,"任务栏位置","Taskbar","左侧 托盘 spot"),
-    (SETTINGS_TAB_POSITION,"样式","Style","胶囊 嵌入 pill embedded"),
     (SETTINGS_TAB_POSITION,"展开方式","Open on","点击 悬停 click hover expand"),
     (0,"开机启动","Start with Windows","自启 登录启动 startup login"),
     (0,"全屏时隐藏","Hide in full screen","全屏隐藏 fullscreen"),
@@ -132,8 +134,8 @@ fn search(ui:&mut Ui,region:Rect,id:egui::Id,query:&mut String)->Query {
     if ui.input_mut(|i|i.consume_key(egui::Modifiers::NONE,egui::Key::ArrowUp)){step-=1;}
     let mut close=ui.input_mut(|i|i.consume_key(egui::Modifiers::NONE,egui::Key::Escape));
     shell(ui,region);
-    let (text,hint,blue)=(ink(ui),secondary(ui),blue_text(ui));
-    let marked=color(ui,0xb9d7fb,0x35567d);
+    let (text,hint,mark)=(ink(ui),secondary(ui),mac::accent(ui));
+    let marked=color(ui,0xcfd3da,0x4a505b);
     let y=region.center().y;
     super::previews::search_icon(ui.painter(),pos2(region.left()+24.0,y),hint);
     let input=Rect::from_min_max(region.min+vec2(44.0,0.0),region.max-vec2(44.0,0.0));
@@ -142,19 +144,19 @@ fn search(ui:&mut Ui,region:Rect,id:egui::Id,query:&mut String)->Query {
         let v=child.visuals_mut();
         v.selection.bg_fill=marked;
         v.selection.stroke=Stroke::new(1.0_f32,text);
-        v.text_cursor.stroke=Stroke::new(1.5_f32,blue);
+        v.text_cursor.stroke=Stroke::new(1.5_f32,mark);
     }
     let edit=child.add(egui::TextEdit::singleline(query).id(id).desired_width(input.width()).char_limit(96)
         .frame(false).margin(egui::Margin::ZERO).font(theme::font(14.0,W::Regular))
         .hint_text(egui::RichText::new(crate::tr!("搜索设置","Search settings")).color(hint)).text_color(text));
     if edit.has_focus() {
-        ui.painter().rect_stroke(region,0.5*BAR,Stroke::new(2.0_f32,blue),StrokeKind::Inside);
+        ui.painter().rect_stroke(region,0.5*BAR,Stroke::new(2.0_f32,mark),StrokeKind::Inside);
     }
     let p=pos2(region.right()-24.0,y);
     let cross=ui.interact(Rect::from_center_size(p,vec2(34.0,34.0)),id.with("clear"),Sense::click());
     cross.widget_info(||egui::WidgetInfo::labeled(egui::WidgetType::Button,true,crate::tr!("关闭搜索","Close search")));
     if cross.hovered() {ui.painter().circle_filled(p,17.0,color(ui,0xe9ebf0,0x3a3f49));}
-    if cross.has_focus() {ui.painter().circle_stroke(p,16.0,Stroke::new(2.0_f32,blue));}
+    if cross.has_focus() {ui.painter().circle_stroke(p,16.0,Stroke::new(2.0_f32,mark));}
     for sign in [-1.0_f32,1.0] {
         let v=vec2(4.2,4.2*sign);
         ui.painter().line_segment([p-v,p+v],Stroke::new(1.6_f32,text));
@@ -261,7 +263,7 @@ fn navigation(ui:&Ui,center:Pos2,tab:usize,widths:[f32;4],size:f32)->Option<Hit>
     super::previews::search_icon(ui.painter(),pos2(center.x+edge,center.y),ink(ui));
     for response in &responses {
         if response.has_focus() {
-            ui.painter().rect_stroke(response.rect,half,Stroke::new(2.0_f32,blue_text(ui)),StrokeKind::Outside);
+            ui.painter().rect_stroke(response.rect,half,Stroke::new(2.0_f32,mac::accent(ui)),StrokeKind::Outside);
         }
     }
     hit
@@ -385,9 +387,9 @@ fn contains_all(terms:&str,q:&str)->bool {
 }
 fn matches_query(tab:usize,q:&str)->bool {
     let terms=match tab {
-        1=>"音乐与歌词 & 音乐 播放器 歌词 岛上 同步 时间偏移 逐字高亮 浏览器媒体 播放来源 音乐应用 快捷入口 apple music lyrics player delay offset timing singing karaoke browser apps",
-        SETTINGS_TAB_APPEARANCE=>"外观 胶囊外形 圆角矩形 圆头 配色 颜色 主题 跟随封面 纯黑 纯白 深色 浅色 自动 大小 胶囊宽度 进度条 快捷控制 空闲隐藏 appearance capsule shape rounded rectangle pill color width size theme cover black white dark light scale controls idle progress",
-        SETTINGS_TAB_POSITION=>"位置 停靠 置顶 显示屏 任务栏 屏幕 底部 顶部 水平偏移 垂直偏移 左侧 右侧 侧边 取消固定 拖动 left right side vertical unpin drag 托盘 胶囊 贴边 嵌入 展开方式 悬停 点击 position screen location placement display offset hover dock monitor top bottom taskbar click",
+        1=>"音乐与歌词 & 音乐 播放器 歌词 岛上 同步 自动校准 对齐 补偿 auto-sync automatic align calibrate correction 时间偏移 逐字高亮 歌词加粗 粗体 字重 浏览器媒体 播放来源 音乐应用 快捷入口 apple music lyrics player delay offset timing singing karaoke bold font weight browser apps",
+        SETTINGS_TAB_APPEARANCE=>"外观 外形 形状 样式 胶囊 贴边 嵌入 配色 颜色 主题 跟随封面 纯黑 纯白 深色 浅色 自动 大小 胶囊宽度 进度条 快捷控制 空闲隐藏 appearance capsule shape style pill notch embedded color width size theme cover black white dark light scale controls idle progress",
+        SETTINGS_TAB_POSITION=>"位置 停靠 置顶 显示屏 任务栏 屏幕 底部 顶部 水平偏移 垂直偏移 左侧 右侧 侧边 取消固定 拖动 left right side vertical unpin drag 托盘 展开方式 悬停 点击 position screen location placement display offset hover dock monitor top bottom taskbar click",
         _=>"通用 开机启动 自启 登录启动 全屏隐藏 游戏 防误触 关于 界面语言 版本 简体中文 英文 general startup login windows fullscreen games language about version english",
     };
     contains_all(terms,q)
@@ -422,8 +424,9 @@ impl App {
             let hits:Vec<Entry>=SETTINGS.iter().filter(|item|item.0==tab).filter(|item|{
                 // Taskbar, side and top or bottom docking show different rows.
                 match item.1 {
-                    "任务栏位置"|"样式"=>self.settings.in_taskbar(),
-                    "形状"=>!self.settings.in_taskbar(),
+                    "任务栏位置"=>self.settings.in_taskbar(),
+                    // Alone, the word taskbar means the place, not the shape.
+                    "形状"=>!["任务栏","taskbar"].contains(&query.to_lowercase().as_str()),
                     "水平位置"=>!self.settings.in_taskbar() && !self.settings.dock.is_side(),
                     "垂直位置"=>!self.settings.in_taskbar() && self.settings.dock.is_side(),
                     // On their own these words mean an edge for the island.

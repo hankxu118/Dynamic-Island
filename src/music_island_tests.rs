@@ -2,6 +2,12 @@
 use super::*;
 use crate::{app::Cmd,display_layout::Bounds,smtc::{NowPlaying,Transport}};
 use std::sync::Arc;
+#[path="full_player_ui_tests.rs"]
+mod full_player_ui;
+#[path="interlude_ui_tests.rs"]
+mod interlude_ui;
+#[path="taskbar_motion_tests.rs"]
+mod taskbar_motion;
 
 /// A deterministic, high-DPI test cover. No real media, user data or network
 /// requests are used for either of the two preview viewports.
@@ -84,8 +90,8 @@ fn preview_rect(h:&mut H,name:&str,bounds:Rect,bar_y:Option<f32>){
     raster.draw(&ops,1.0);
     let mut rgba=Vec::new();
     raster.to_rgba8(&mut rgba);
-    let image=image::RgbaImage::from_raw(WIN_W as u32,WIN_H as u32,rgba).unwrap();
-    let rect=bounds.expand(14.0).intersect(Rect::from_min_size(Pos2::ZERO,egui::vec2(WIN_W,WIN_H)));
+    let image=image::RgbaImage::from_raw(raster.w as u32,raster.h as u32,rgba).unwrap();
+    let rect=bounds.expand(14.0).intersect(Rect::from_min_size(Pos2::ZERO,egui::vec2(raster.w as f32,raster.h as f32)));
     let crop=image::imageops::crop_imm(&image,rect.left().ceil() as u32,rect.top().ceil() as u32,rect.width().floor() as u32,rect.height().floor() as u32);
     crop.to_image().save(std::path::Path::new(&dir).join(name)).unwrap();
 }
@@ -101,10 +107,127 @@ fn button(h:&H,id:impl std::hash::Hash)->Pos2 {
 }
 fn expand(h:&mut H) {
     let start=h.app.last_island;
-    h.click(Pos2::new(start.left()+16.0,start.center().y));
+    // Open without holding. On the taskbar a cover click is now an explicit
+    // hold action, so tap the inset beside the picture. The text can seek.
+    let at=if h.app.settings.in_taskbar() {
+        Pos2::new(start.left()+0.75,start.center().y)
+    } else if start.height()>start.width() {
+        Pos2::new(start.center().x,start.top()+28.0)
+    } else {Pos2::new(start.left()+16.0,start.center().y)};
+    h.click(at);
     for _ in 0..12 {h.frame(vec![]);}
     h.hover(h.app.last_island.center(),0.9);
-    assert!(h.app.open,"cover click must expand");
+    assert!(h.app.open && !h.app.hold_open,"body click at {at:?}, start {start:?}, open={}, hold={}, bar={}, dock={:?}, lyrics={}",h.app.open,h.app.hold_open,h.app.settings.in_taskbar(),h.app.settings.dock,h.app.show_lyrics);
+}
+
+// Synthetic mixer observations only. Neither the player nor Windows audio
+// settings are touched by this test.
+fn output_frames(h:&mut H, local:bool, frames:usize) {
+    for i in 0..frames {
+        h.app.preview_route(h.t,local.then_some(if i%3==0 {0.12}else{0.56}));
+        h.frame(vec![]);
+    }
+}
+
+fn meter_rectangles(h:&H, area:Rect, width:f32)->usize {
+    h.shapes.iter().filter(|s|matches!(&s.shape,egui::Shape::Rect(r)
+        if area.contains(r.rect.center()) && (r.rect.width()-width).abs()<0.10)).count()
+}
+
+#[test]
+fn music_island_route_reclaims_space_without_moving_taskbar_or_seek_targets() {
+    let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=player(410);
+    output_frames(&mut h,true,25);
+    let home=h.app.last_island;
+    let end=Rect::from_min_max(egui::pos2(home.right()-34.,home.top()),home.max);
+    assert_eq!(meter_rectangles(&h,end,2.2),5);
+    output_frames(&mut h,false,85);
+    assert_eq!(meter_rectangles(&h,end,2.2),0);
+    assert_eq!(home,h.app.last_island);
+    preview(&mut h,"meter-away-home.png");
+    output_frames(&mut h,true,25);
+    assert_eq!(meter_rectangles(&h,end,2.2),5);
+    expand(&mut h);
+    let panel=h.app.last_island;
+    let region=Rect::from_min_max(panel.min+egui::vec2(196.,20.),panel.min+egui::vec2(300.,47.));
+    assert_eq!(meter_rectangles(&h,region,1.7),23);
+    let controls=button(&h,("island-control",false,"play"));
+    let next=shape_text(&h,"远处的船").unwrap().center();
+    let resident=h.secondary_hit.unwrap();
+    output_frames(&mut h,false,85);
+    assert_eq!(meter_rectangles(&h,region,1.7),0);
+    assert_eq!(h.app.last_island,panel);
+    assert_eq!(h.secondary_hit,Some(resident));
+    assert_eq!(controls,button(&h,("island-control",false,"play")));
+    let moved=shape_text(&h,"远处的船").unwrap().center();
+    assert!((next.y-moved.y-10.).abs()<1.);
+    preview(&mut h,"meter-away-expanded.png");
+    output_frames(&mut h,true,25);
+    assert_eq!(meter_rectangles(&h,region,1.7),23);
+    assert!(shape_text(&h,"远处的船").unwrap().center().distance(next)<0.5);
+    preview(&mut h,"meter-return-expanded.png");
+    output_frames(&mut h,false,85);
+    h.cmds.clear();
+    h.click(moved);
+    assert!(h.cmds.iter().any(|cmd|matches!(cmd,Cmd::Media(Transport::Seek(p)) if (*p-59.65).abs()<0.01)));
+}
+
+#[test]
+fn music_island_route_unavailable_frees_the_caption_on_every_edge() {
+    let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    use crate::model::Dock;
+    for edge in [Dock::Top,Dock::Bottom,Dock::Left,Dock::Right] {
+        let mut h=player(410);
+        h.app.set_taskbar_slot(None);
+        h.app.update_taskbar_lane(None,1.);
+        h.app.settings.taskbar=false;
+        h.app.settings.dock=edge;
+        h.app.settings.expand_on_click=false;
+        h.app.settings.player.progress=true;
+        let doc=crate::lyrics::parse_lrc("[00:50]甲乙丙丁戊己庚辛壬癸甲乙丙丁戊己庚辛壬癸甲乙丙丁戊己庚辛壬癸\n[01:00]下一行");
+        h.app.set_lyrics(&h.media.title,&h.media.artist,h.media.duration,doc);
+        output_frames(&mut h,true,80);
+        let initial=h.app.last_island;
+        let vertical=initial.height()>initial.width();
+        let length=|h:&H|{
+            let area=h.app.compact_lyric_rect.unwrap();
+            if vertical {area.height()}else{area.width()}
+        };
+        let old=length(&h);
+        output_frames(&mut h,false,82);
+        assert_eq!(h.app.last_island,initial);
+        assert!(length(&h)>old+15.,"area was {old}, now {}",length(&h));
+        if edge==Dock::Top {preview(&mut h,"meter-away-top.png");}
+        if edge==Dock::Left {preview(&mut h,"meter-away-side.png");}
+        let at=h.app.compact_lyric_rect.unwrap().center();
+        h.cmds.clear();
+        h.click(at);
+        assert!(h.cmds.iter().any(|cmd|matches!(cmd,Cmd::Media(Transport::Seek(p)) if (*p-49.65).abs()<0.01)));
+    }
+}
+
+#[test]
+fn music_island_route_cover_hidden_and_reduced_motion_still_open_player() {
+    let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=player(410);
+    h.app.settings.player.hide_cover=true;
+    h.app.settings.player.multiline=false;
+    h.ctx.style_mut(|style|style.animation_time=0.);
+    expand(&mut h);
+    let home=h.app.last_island;
+    let title=shape_text(&h,"晚风经过").unwrap();
+    output_frames(&mut h,false,75);
+    let folded=shape_text(&h,"晚风经过").unwrap();
+    assert!(title.left()-folded.left()>100.);
+    assert!(home.contains_rect(folded));
+    assert!(shape_text(&h,"晚风把").is_some());
+    preview(&mut h,"meter-away-no-cover.png");
+    h.cmds.clear();
+    h.click(folded.center());
+    assert!(h.cmds.iter().any(|cmd|matches!(cmd,Cmd::OpenMusicPlayer(_))));
+    output_frames(&mut h,true,2);
+    assert!(shape_text(&h,"晚风经过").unwrap().center().distance(title.center())<0.5);
 }
 
 #[test]
@@ -159,6 +282,10 @@ fn music_island_saves_idle_frames_without_throttling_open_playback() {
     for _ in 0..35 {h.frame(vec![]);}
     assert_eq!(h.app.media_poll_interval(),crate::smtc::POLL_FAST);
     assert!(h.frame_at_refresh(vec![],60.)<=Duration::from_secs_f64(1./30.));
+    if crate::bar_layout::animations_enabled() {
+        assert!(h.frame_at_refresh(vec![],120.)<=Duration::from_millis(17));
+        assert!(h.frame_at_refresh(vec![],144.)<=Duration::from_millis(17));
+    }
 }
 
 #[test]
@@ -414,10 +541,11 @@ fn music_island_line_motion_on_both_surfaces() {
     let animated=crate::bar_layout::animations_enabled() && h.ctx.style().animation_time>0.0;
     let base=shape_text(&h,"晚风把").unwrap().center().y;
     h.media.position=60.0;
-    for _ in 0..9 {h.frame(vec![]);}
+    for _ in 0..4 {h.frame(vec![]);}
     if animated {
-        assert!(shape_text(&h,"晚风把").unwrap().center().y<base);
-        assert!(shape_text(&h,"远处的船").unwrap().center().y>base);
+        // The two lines cross-fade at the same baseline in the small island.
+        assert!((shape_text(&h,"晚风把").unwrap().center().y-base).abs()<2.);
+        assert!((shape_text(&h,"远处的船").unwrap().center().y-base).abs()<2.);
     }
     for _ in 0..26 {h.frame(vec![]);}
     assert!(shape_text(&h,"晚风把").is_none());
@@ -486,31 +614,67 @@ fn accent_sample()->crate::lyrics::Lyrics {
 }
 
 #[test]
-fn music_island_lifts_only_the_held_syllable_and_never_in_reduced_motion(){
+#[ignore="按 30 帧输出离线演示，只输入左右声道测试电平，不读取播放器"]
+fn preview_in_place_meter_and_timing(){
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let dir=std::path::PathBuf::from(std::env::var_os("ISLAND_PREVIEW_DIR").unwrap());
+    std::fs::create_dir_all(dir.join("motion")).unwrap();
+    let mut h=player(410);
+    h.app.settings.player.album_color=true;
+    h.app.settings.player.progress_album_color=true;
+    h.app.settings.player.highlight=true;
+    h.app.settings.lyric_delay_ms=0;
+    h.app.set_lyrics(&h.media.title,&h.media.artist,h.media.duration,accent_sample());
+    expand(&mut h);
+    h.hover(h.app.last_island.min+Vec2::new(346.,33.),0.4);
+    let bounds=h.app.last_island.union(h.secondary_hit.unwrap());
+    let bar=h.window().bottom()-48.;
+    // Synthetic meter peaks only, including silence and asymmetric channels.
+    let levels=[0.,0.09,0.27,0.61,0.32,0.41,0.15,0.23,0.75,0.61,0.84,0.42,0.20,0.08,0.13,0.09,
+        0.48,0.24,0.59,0.77,0.28,0.38,0.51,0.72,0.81,0.37,0.16,0.19,0.08,0.,0.,0.,0.12,0.32,
+        0.64,0.34,0.18,0.51,0.22,0.46,0.74,0.43,0.21,0.55,0.35,0.12,0.06,0.,0.,0.];
+    for frame in 0..120usize {
+        let t=frame as f64/30.;
+        h.media.position=54.+t;
+        let i=frame*levels.len()/120;
+        h.app.preview_stereo(t,levels[i],0.60*levels[i]+0.34*levels[i.saturating_sub(1)]);
+        h.frame_at_refresh(vec![],30.);
+        preview_rect(&mut h,&format!("motion/{frame:03}.png"),bounds,Some(bar));
+    }
+}
+
+#[test]
+fn music_island_held_syllable_changes_light_without_moving_baseline(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     let mut h=player(410);
     h.app.set_lyrics(&h.media.title,&h.media.artist,h.media.duration,accent_sample());
     h.app.settings.player.highlight=true;
     h.media.position=54.1;
     expand(&mut h);
-    let ys=|h:&H|h.shapes.iter().find_map(|s|match &s.shape{
+    let sample=|h:&H|h.shapes.iter().find_map(|s|match &s.shape{
         egui::Shape::Text(t) if t.galley.text()=="远处的船载着灯火" =>
             // Compare all four original corners per glyph, not the extra
             // interpolated samples that track the sung edge.
-            Some(t.galley.rows[0].visuals.mesh.vertices[..32].iter().map(|v|v.pos.y).collect::<Vec<_>>()),
+            Some(t.galley.rows[0].visuals.mesh.vertices[..32].iter().map(|v|(v.pos,v.color.a())).unzip::<_,_,Vec<_>,Vec<_>>()),
         _=>None,
     }).unwrap();
-    let before=ys(&h);
+    let (baseline,start)=sample(&h);
+    assert_eq!(baseline.len(),32);
     h.media.position=55.0;
     h.frame(vec![]);
-    let held=ys(&h);
-    assert_eq!(before.len(),32);
-    assert_eq!(&before[..12],&held[..12]);
-    assert_eq!(&before[16..],&held[16..]);
-    if crate::bar_layout::animations_enabled(){assert!(before[12]-held[12]>1.0);}
+    let (held,middle)=sample(&h);
+    assert_eq!(baseline,held);
+    // A sustained syllable brightens in place. The end of the line waits.
+    assert!(middle[..16].iter().zip(&start[..16]).any(|(a,b)|a>b));
+    assert_eq!(&start[24..],&middle[24..]);
+    h.media.position=56.1;
+    h.frame(vec![]);
+    let (end,light)=sample(&h);
+    assert_eq!(baseline,end);
+    assert!(light[12..16].iter().zip(&start[12..16]).any(|(a,b)|a>b));
     h.ctx.style_mut(|s|s.animation_time=0.0);
     h.frame(vec![]);
-    assert_eq!(before,ys(&h));
+    assert_eq!(baseline,sample(&h).0);
 }
 
 #[test]
@@ -941,6 +1105,8 @@ fn music_island_menu_render_in_both_themes(){
                     egui::Shape::Text(t)=>Some(t.galley.text()),_=>None,
                 }).collect();
                 assert!(!labels.contains(&"展开播放器"));
+                assert!(!labels.contains(&"逐字高亮"));
+                for label in ["收起封面","跟随封面","黑","白"] {assert_eq!(labels.iter().filter(|&&t|t==label).count(),1);}
                 assert!(!labels.contains(&"单句歌词") && !labels.contains(&"多行歌词"));
                 assert_eq!(labels.iter().filter(|s|s.contains("歌词")).count(),1);
                 assert!(labels.contains(&if multiline {"关闭多行歌词"}else{"开启多行歌词"}));
@@ -994,7 +1160,10 @@ fn music_island_drag_lock_four_edges_and_restart(){
             island_drag_frame(&mut h,bounds,scale,Some(dest),None);
             assert_eq!(h.app.dragging_position(),!locked,"drag from {before:?} to {dest:?}");
             if !locked {assert_eq!(h.cursor_icon,egui::CursorIcon::PointingHand);}
+            // Stop at the edge before releasing: a high-speed pass now stays free.
+            for _ in 0..7 {island_drag_frame(&mut h,bounds,scale,Some(dest),None);}
             island_drag_frame(&mut h,bounds,scale,Some(dest),Some(false));
+            assert!(!h.cmds.iter().any(|c|matches!(c,Cmd::Media(Transport::Seek(_)))),"drag must not seek");
             assert_eq!(h.app.settings.dock,dock);
             if !locked {
                 let loaded=crate::model::Settings::load();
@@ -1034,8 +1203,16 @@ fn music_island_side_caption_latin_chinese_and_sizing(){
     for _ in 0..50 {h.frame(vec![]);}
     preview(&mut h,"side-mixed.png");
     assert!(h.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t) if t.galley.text().contains("Night") && t.angle>1.5)));
+    h.cmds.clear();
+    let caption=h.app.compact_lyric_rect.unwrap().center();
+    assert!(!square(&h).0.contains(caption));
+    h.click(caption);
+    assert!(!h.app.open);
+    assert_eq!(h.cmds.iter().filter(|c|matches!(c,Cmd::Media(Transport::Seek(p)) if (*p-49.65).abs()<0.01)).count(),1);
+    h.cmds.clear();
+    assert!(square(&h).0.contains(Pos2::new(h.app.last_island.center().x,h.app.last_island.top()+28.0)));
     expand(&mut h);
-    assert!(h.app.open);
+    assert!(h.app.open && !h.cmds.iter().any(|c|matches!(c,Cmd::Media(Transport::Seek(_)))));
     preview(&mut h,"side-open.png");
     assert!(h.app.last_island.contains_rect(shape_text(&h,"Night").unwrap()));
 }
@@ -1092,6 +1269,21 @@ fn music_island_unlock_from_menu_drag_into_and_out_of_taskbar(){
         assert_eq!(Settings::load().player.multiline,expected);
         assert!(!h.app.settings.player.position_locked);
     }
+    let progress=h.app.settings.player.progress_album_color;
+    let highlight=h.app.settings.player.highlight;
+    for hidden in [true,false] {
+        menu_click(&mut h,Pos2::new(96.,110.));
+        assert_eq!(h.app.settings.player.hide_cover,hidden);
+        assert_eq!(Settings::load().player.hide_cover,hidden);
+    }
+    for (x,album,paper) in [(166.,false,false),(273.,false,true),(75.,true,false)] {
+        menu_click(&mut h,Pos2::new(x,139.));
+        let saved=Settings::load();
+        assert_eq!(saved.player.album_color,album);
+        assert_eq!(saved.skin==crate::model::Skin::Cream,paper);
+        assert_eq!(saved.player.progress_album_color,progress);
+        assert_eq!(saved.player.highlight,highlight);
+    }
     // Navigate by the visible Settings entry, independently of the current
     // menu row heights. The bottom row is now the distinct Quit action.
     let place=std::sync::Arc::new(std::sync::Mutex::new(None));
@@ -1144,7 +1336,7 @@ fn music_island_unlock_from_menu_drag_into_and_out_of_taskbar(){
 }
 
 #[test]
-fn music_island_round_rectangle_has_dark_continuous_edges(){
+fn music_island_pill_has_dark_continuous_edges(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     let mut h=player(410);
     h.app.settings.taskbar=false;
@@ -1171,10 +1363,10 @@ fn music_island_round_rectangle_has_dark_continuous_edges(){
                 continue;
             }
             assert!(v.color.r().max(v.color.g()).max(v.color.b())<150,"no white hairline");
-            if (v.pos.y-r.top()).abs()<1.6 && v.pos.x<r.left()+r.height()*0.39 {top=true;}
-            if (v.pos.x-r.left()).abs()<1.6 && v.pos.y<r.top()+r.height()*0.39 {left=true;}
+            if (v.pos.y-r.top()).abs()<1.6 && v.pos.x<r.center().x {top=true;}
+            if (v.pos.x-r.left()).abs()<1.6 && v.pos.y<=r.center().y+0.1 {left=true;}
         }
-        assert!(top && left,"straight sides at {scale}x {r:?}");
+        assert!(top && left,"continuous arc at {scale}x {r:?}");
     }
 }
 
@@ -1305,7 +1497,7 @@ fn music_island_shape_selection_changes_only_the_closed_capsule(){
     h.app.settings.player.bar_width=300;
     h.app.settings.dock=Dock::Top;
     for (round,w,inset,side) in [(false,300.,5.,21.),(true,320.,10.,20.)] {
-        h.app.settings.player.round_capsule=round;
+        h.app.settings.island_shape=if round {IslandShape::Pill}else{IslandShape::Notch};
         h.hover(egui::pos2(1.,320.),1.3);
         let base=h.app.last_island;
         assert!((base.width()-w).abs()<0.5 && (base.height()-30.).abs()<0.5);
@@ -1322,4 +1514,619 @@ fn music_island_shape_selection_changes_only_the_closed_capsule(){
         let play=button(&h,("island-control",false,"play"));
         assert!(panel.contains(play) && !cover_area(&h).contains(play));
     }
+}
+
+#[test]
+fn music_island_progress_is_independent_and_resets_without_color() {
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let old:crate::model::IslandMusic=serde_json::from_str(r#"{"album_color":false,"progress":false}"#).unwrap();
+    assert!(!old.album_color && !old.progress && old.progress_album_color && old.bold_lyrics);
+    let mut h=player(410);
+    h.app.settings.player.album_color=false;
+    h.app.settings.player.progress_album_color=true;
+    h.app.settings.skin=crate::model::Skin::Classic;
+    expand(&mut h);
+    preview(&mut h,"graphite-album.png");
+    let art=|color|std::sync::Arc::new(egui::ColorImage::new([8,8],color));
+    h.media.artwork=Some(art(egui::Color32::RED));
+    h.frame(vec![]);
+    let red=h.app.music_progress_color();
+    assert!(red.r()>red.b()+50);
+    preview(&mut h,"progress-red.png");
+    h.media.artwork=Some(art(egui::Color32::BLUE));
+    h.frame(vec![]);
+    let blue=h.app.music_progress_color();
+    assert!(blue.b()>blue.r()+50);
+    h.app.settings.skin=crate::model::Skin::Cream;
+    h.frame(vec![]);
+    let navy=h.app.music_progress_color();
+    assert!(navy.b()>navy.r()+50 && navy!=blue);
+    preview(&mut h,"progress-blue-light.png");
+    h.app.settings.skin=crate::model::Skin::Classic;
+    h.app.settings.player.album_color=true;
+    h.app.settings.player.progress_album_color=false;
+    h.frame(vec![]);
+    assert_eq!(h.app.music_progress_color(),crate::theme::control_accent(true));
+    h.app.settings.player.progress_album_color=true;
+    h.frame(vec![]);
+    let ice=h.app.music_progress_color();
+    assert!(ice.b()>ice.r()+48 && ice.r()>blue.r());
+    h.media.artwork=None;
+    h.media.artist="Someone else".into();
+    h.frame(vec![]);
+    assert_eq!(h.app.music_progress_color(),crate::theme::control_accent(true));
+    for color in [egui::Color32::WHITE,egui::Color32::BLACK,egui::Color32::TRANSPARENT] {
+        h.media.artwork=Some(art(color));
+        h.frame(vec![]);
+        assert_eq!(h.app.music_progress_color(),crate::theme::control_accent(true));
+    }
+}
+
+#[test]
+fn music_island_compact_lyric_seek_all_edges_and_taskbar() {
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    use crate::model::Dock;
+    for dock in [None,Some(Dock::Top),Some(Dock::Bottom),Some(Dock::Left),Some(Dock::Right)] {
+        let mut h=player(410);
+        if let Some(edge)=dock {
+            h.app.set_taskbar_slot(None);
+            h.app.update_taskbar_lane(None,1.);
+            h.app.settings.taskbar=false;
+            h.app.settings.dock=edge;
+            h.app.settings.expand_on_click=false;
+        }
+        h.app.settings.player.position_locked=false;
+        h.app.settings.expand_speed=crate::model::ExpandSpeed::Fast;
+        for _ in 0..70 { h.frame(vec![]); }
+        let p=h.app.compact_lyric_rect.expect("lyrics are visible").center();
+        h.cmds.clear();
+        h.hover(p,0.21);
+        assert!(!h.app.open && h.cmds.is_empty());
+        h.click(p);
+        let targets=h.cmds.iter().filter_map(|c|if let Cmd::Media(Transport::Seek(t))=c {Some(*t)}else{None}).collect::<Vec<_>>();
+        assert_eq!(targets,vec![49.65],"at {:?} in {:?}",p,h.app.last_island);
+        assert!(!h.app.open && !h.app.hold_open);
+        assert!((h.app.lyric_position()-50.0).abs()<0.01);
+        h.hover(egui::pos2(2.,2.),0.5);
+        h.app.settings.lyric_delay_ms=350;
+        h.media.position=57.;
+        h.hover(egui::pos2(2.,2.),2.6);
+        h.cmds.clear();
+        let point=h.app.compact_lyric_rect.unwrap().center();
+        touch_tap(&mut h,88,point);
+        assert_eq!(h.cmds.iter().filter(|c|matches!(c,Cmd::Media(Transport::Seek(p)) if (*p-50.35).abs()<0.01)).count(),1);
+        assert!(!h.app.open && !h.app.hold_open);
+    }
+}
+
+#[test]
+fn music_island_compact_lyric_does_not_seek_after_change_or_on_title() {
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=player(410);
+    let p=h.app.compact_lyric_rect.unwrap().center();
+    h.hover(p,0.13);
+    h.cmds.clear();
+    let press=|pressed|egui::Event::PointerButton{pos:p,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
+    h.frame(vec![press(true)]);
+    h.media.album="Different sleeve".into();
+    h.frame(vec![]);
+    h.frame(vec![press(false)]);
+    assert!(h.app.compact_lyric_rect.is_none());
+    h.click(p);
+    assert!(!h.cmds.iter().any(|c|matches!(c,Cmd::Media(Transport::Seek(_)))));
+    assert!(h.app.open,"ordinary title can still expand");
+}
+
+#[test]
+fn music_island_compact_lyric_respects_scrubbing_and_plain_text() {
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=player(410);
+    h.app.set_taskbar_slot(None);
+    h.app.update_taskbar_lane(None,1.);
+    h.app.settings.taskbar=false;
+    h.app.settings.dock=crate::model::Dock::Top;
+    h.app.settings.player.album_color=false;
+    h.app.settings.player.progress=true;
+    for _ in 0..65 { h.frame(vec![]); }
+    preview(&mut h,"graphite-compact.png");
+    let area=h.app.compact_lyric_rect.unwrap();
+    h.hover(area.center(),0.1);
+    let seek=h.ctx.read_response(egui::Id::new(("card-drag",true,"capsule-seek"))).unwrap().interact_rect;
+    assert!(area.bottom()<seek.top());
+    h.cmds.clear();
+    h.click(seek.center());
+    assert_eq!(h.cmds.iter().filter(|c|matches!(c,Cmd::Media(Transport::Seek(t)) if (*t-104.0).abs()<1.0)).count(),1);
+    assert!(!h.app.open);
+    h.media.duration=0.;
+    h.frame(vec![]);
+    assert!(h.app.compact_lyric_rect.is_none());
+    h.media.duration=208.;
+    h.app.set_lyrics(&h.media.title,&h.media.artist,h.media.duration,crate::lyrics::from_plain("没有时间轴的歌词"));
+    h.frame(vec![]);
+    assert!(h.app.compact_lyric_rect.is_none());
+}
+
+#[test]
+fn music_island_lyric_weight_compare_same_timestamp_and_controls() {
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=player(410);
+    h.app.set_taskbar_slot(None);
+    h.app.update_taskbar_lane(None,1.);
+    h.app.settings.taskbar=false;
+    h.app.settings.dock=crate::model::Dock::Top;
+    h.app.settings.island_shape=crate::model::IslandShape::Pill;
+    h.app.settings.player.album_color=false;
+    h.app.settings.player.bar_width=300;
+    h.app.settings.player.highlight=true;
+    h.app.settings.lyric_delay_ms=-150;
+    h.media.position=52.9;
+    for _ in 0..65 { h.frame(vec![]); }
+    for expanded in [false,true] {
+        if expanded {
+            expand(&mut h);
+            let cover=cover_area(&h).center();
+            h.hover(cover,0.5);
+        }
+        let layout=h.app.last_island;
+        for (bold,weight) in [(false,"regular"),(true,"bold")] {
+            h.app.settings.player.bold_lyrics=bold;
+            h.frame(vec![]);
+            let text=h.shapes.iter().find_map(|s|match &s.shape {
+                egui::Shape::Text(t) if t.galley.text().contains("晚风把")=>Some(t),
+                _=>None
+            }).unwrap();
+            let font=&text.galley.job.sections[0].format.font_id;
+            let expected=crate::theme::lyric_weight(bold);
+            assert_eq!(font.family,crate::theme::font(font.size,expected).family);
+            let colors=&text.galley.rows[0].visuals.mesh.vertices;
+            let lo=colors.iter().map(|v|v.color.a()).min().unwrap();
+            let hi=colors.iter().map(|v|v.color.a()).max().unwrap();
+            assert!(hi>=250 && lo<=110,"rest={lo}, sung={hi}");
+            assert!(h.app.last_island.center().distance(layout.center())<0.2);
+            let view=if expanded {"expanded"} else {"compact"};
+            preview(&mut h,&format!("lyrics-{weight}-{view}.png"));
+        }
+    }
+    let p=shape_text(&h,"远处的船").unwrap().center();
+    h.cmds.clear();
+    h.click(p);
+    assert_eq!(h.cmds.iter().filter(|c|matches!(c,Cmd::Media(Transport::Seek(t)) if (*t-59.85).abs()<0.01)).count(),1);
+}
+
+#[test]
+fn music_island_auto_alignment_preserves_manual_and_seek_round_trip() {
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=player(410);
+    expand(&mut h);
+    h.app.settings.lyric_delay_ms=-50;
+    assert!(h.app.settings.player.auto_lyric_sync);
+    h.app.ly.sync.correction=Some(180);
+    h.frame(vec![]);
+    assert!((h.app.lyric_position()-53.87).abs()<0.001);
+    let point=shape_text(&h,"远处的船").unwrap().center();
+    h.cmds.clear();
+    h.click(point);
+    assert!(h.cmds.iter().any(|cmd|matches!(cmd,Cmd::Media(Transport::Seek(at)) if (at-60.13).abs()<0.001)));
+    assert!((h.app.lyric_position()-60.).abs()<0.001);
+    h.app.settings.player.auto_lyric_sync=false;
+    assert_eq!(h.app.lyric_sync_adjustment_ms(),None);
+    assert_eq!(h.app.settings.lyric_delay_ms,-50);
+    h.app.update_lyric_sync(true);
+    h.app.settings.player.auto_lyric_sync=true;
+    assert_eq!(h.app.lyric_sync_adjustment_ms(),None);
+    h.app.ly.sync.correction=Some(-160);
+    h.media.song_id=Some(33);
+    h.media.title="测试换曲".into();
+    h.frame(vec![]);
+    assert_eq!(h.app.lyric_sync_adjustment_ms(),None);
+    assert_eq!(h.app.settings.lyric_delay_ms,-50);
+}
+
+#[test]
+fn music_island_album_has_contrast_and_live_meter_preview() {
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=player(410);
+    h.app.settings.player.album_color=true;
+    h.app.settings.player.progress_album_color=true;
+    h.app.settings.skin=crate::model::Skin::Classic;
+    expand(&mut h);
+    h.app.preview_meter(&[0.28,0.41,0.08,0.60,0.84,0.46,0.52,0.35,0.17,0.14,0.83,0.51,0.94,0.45,0.26,0.31,0.47,0.15,0.76,0.45,0.17,0.20,0.42]);
+    h.frame(vec![]);
+    preview(&mut h,"album-live-levels.png");
+    let convert=|ink:egui::Color32| [ink.r(),ink.g(),ink.b()].map(|v|f32::from(v)/255.);
+    // The thin line needs contrast between the two actual segments,
+    // independently of the wash on the rest of the player.
+    for rgb in [[255,0,0],[0,255,0],[0,0,255],[46,40,11],[255,210,45],[40,105,168],[69,185,201],[196,72,221]] {
+        let [r,g,b]=rgb;
+        h.media.artwork=Some(Arc::new(egui::ColorImage::new([8,8],egui::Color32::from_rgb(r,g,b))));
+        h.frame(vec![]);
+        let ink=h.app.music_progress_color();
+        let rail=crate::fluid::ProgressTint::rail(ink,true,true);
+        let ratio=crate::glass::contrast(convert(ink),convert(rail));
+        assert!(ratio>=4.5,"{rgb:?} {ink:?} {ratio}");
+    }
+}
+
+#[test]
+fn music_island_unconfirmed_seek_releases_both_progress_and_lyrics() {
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=player(410);
+    expand(&mut h);
+    let next=shape_text(&h,"远处的船").unwrap().center();
+    h.click(next);
+    assert!(h.app.music_seek_ui.is_some());
+    h.app.seek_failed("进度未确认");
+    assert!(h.app.music_seek_ui.is_none() && h.app.toast_below);
+    assert!((h.app.lyric_position()-54.35).abs()<0.001);
+}
+
+#[test]
+fn music_island_progress_pair_stays_soft_on_bright_covers() {
+    use crate::fluid::ProgressTint;
+    let rgb=|c:egui::Color32| [c.r(),c.g(),c.b()].map(|n|f32::from(n)/255.);
+    let swatches=[0,32,64,88,119,156,180,210,242,255];
+    let mut checked=0;
+    let mut worst=21.0_f32;
+    let mut peak=0.0_f32;
+    for r in swatches {for g in swatches {for b in swatches {
+        let art=egui::ColorImage::new([1,1],egui::Color32::from_rgb(r,g,b));
+        let Some(pair)=ProgressTint::sample(&art) else {continue;};
+        for (ink,dark,album) in [(pair.on_album,true,true),(pair.dark,true,false),(pair.light,false,false)] {
+            let rail=ProgressTint::rail(ink,dark,album);
+            let ratio=crate::glass::contrast(rgb(ink),rgb(rail));
+            assert!(ratio>=4.5,"{r} {g} {b}, {ink:?} vs {rail:?}: {ratio}");
+            if album {
+                let luma=crate::glass::rel_luminance(rgb(ink));
+                assert!((0.32..=0.37).contains(&luma));
+                peak=peak.max(luma);
+            }
+            worst=worst.min(ratio);
+            checked+=1;
+        }
+    }}}
+    println!("paired colors checked={checked}, minimum contrast={worst:.2}, maximum album luminance={peak:.3}");
+    assert!(checked>2700);
+}
+
+#[test]
+fn music_island_progress_reference_capsule_at_120_percent() {
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    for (tag,cover,position,hover) in [
+        ("warm",[247u8,135,37],0.76,false), ("olive",[177,175,124],0.83,true)
+    ] {
+        let mut h=player(410);
+        h.app.set_taskbar_slot(None);
+        h.app.update_taskbar_lane(None,1.);
+        h.app.settings.taskbar=false;
+        h.app.settings.dock=crate::model::Dock::Top;
+        h.app.settings.island_shape=crate::model::IslandShape::Pill;
+        h.app.settings.island_size_auto=false;
+        h.app.settings.island_size=120;
+        h.ctx.set_zoom_factor(h.app.settings.island_scale());
+        h.app.settings.player.album_color=true;
+        h.app.settings.player.progress_album_color=true;
+        h.app.settings.player.controls=true;
+        h.app.settings.player.progress=true;
+        h.app.settings.player.bar_width=300;
+        let [r,g,b]=cover;
+        let mut art=(*sample_album()).clone();
+        // A local test illustration and a representative cover hue only.
+        for p in &mut art.pixels {
+            let value=f32::from(p.r().max(p.b()))/255.;
+            let k=0.28+0.84*value;
+            let [rr,gg,bb]=[r,g,b].map(|v|(f32::from(v)*k).round().clamp(0.,255.) as u8);
+            *p=egui::Color32::from_rgb(rr,gg,bb);
+        }
+        h.media.artwork=Some(Arc::new(art));
+        h.media.duration=200.;
+        h.media.position=h.media.duration*position;
+        h.app.set_lyrics(&h.media.title,&h.media.artist,h.media.duration,
+            crate::lyrics::parse_lrc("[02:30]晚风把夏天留在了这里\n[02:40]沿着海岸慢一点走\n[02:50]窗外的云悄悄飘散"));
+        for _ in 0..90 {h.frame(vec![]);}
+        let pointer=if hover {h.app.last_island.center()}else{egui::pos2(2.,2.)};
+        h.hover(pointer,0.5);
+        h.app.preview_meter(&[0.22,0.31,0.83,0.46,0.36,0.43,0.70,0.77,0.32,0.15]);
+        h.frame(vec![]);
+        assert!(!h.app.open);
+        let bounds=h.app.last_island;
+        let ppp=h.ctx.pixels_per_point();
+        assert!((bounds.width()*ppp-384.).abs()<1.0 && (bounds.height()*ppp-36.).abs()<1.0,"{bounds:?}, scale={ppp}");
+        let ink=h.app.music_progress_color();
+        let rail=crate::fluid::ProgressTint::rail(ink,true,true);
+        println!("{tag}: {bounds:?} {ink:?} {rail:?}");
+        if let Some(dir)=std::env::var_os("ISLAND_PREVIEW_DIR") {
+            let painter=h.music_preview.as_mut().unwrap();
+            painter.w=(WIN_W*ppp).round() as usize;
+            painter.h=(WIN_H*ppp).round() as usize;
+            painter.buf.resize(painter.w*painter.h,[0.;4]);
+            painter.buf.fill([0.96,0.96,0.97,1.0]);
+            painter.draw(&h.ctx.tessellate(h.shapes.clone(),ppp),ppp);
+            let mut rgba=Vec::new();
+            painter.to_rgba8(&mut rgba);
+            let img=image::RgbaImage::from_raw(painter.w as u32,painter.h as u32,rgba).unwrap();
+            let x=(bounds.left()*ppp).round() as u32;
+            let y=(bounds.top()*ppp).round() as u32;
+            let crop=image::imageops::crop_imm(&img,x-14,y-6,412,50).to_image();
+            let played=crop.get_pixel(120,33).0;
+            let remaining=crop.get_pixel(if hover {279}else{348},33).0;
+            let rgb=|color:[u8;4]| [color[0],color[1],color[2]].map(|v|f32::from(v)/255.);
+            let ratio=crate::glass::contrast(rgb(played),rgb(remaining));
+            println!("pixels {tag} {played:?} {remaining:?} ratio={ratio:.2}");
+            crop.save(std::path::Path::new(&dir).join(format!("timeline-{tag}.png"))).unwrap();
+            assert!(ratio>=4.5,"{tag} ratio={ratio}");
+        }
+    }
+}
+
+#[test]
+fn music_island_taskbar_mini_cover_toggles_the_same_hold_and_survives_hover(){
+    let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    for (width,pill,locked) in [(100,true,true),(395,false,false),(406,true,false)] {
+        let mut h=player(width);
+        h.app.settings.taskbar_pill=pill;
+        h.app.settings.player.position_locked=locked;
+        h.app.settings.expand_on_click=false;
+        for _ in 0..60 {h.frame(vec![]);}
+        let home=h.app.last_island;
+        let mini=egui::pos2(home.left()+if pill{20.}else{15.},home.center().y);
+        h.hover(mini,0.65);
+        assert!(h.app.open && !h.app.hold_open);
+        h.cmds.clear();
+        h.click(mini);
+        h.hover(egui::pos2(1.,1.),0.95);
+        assert!(h.app.open && h.app.hold_open && !h.app.dragging_position(),"width {width}");
+        assert!(!h.cmds.iter().any(|c|matches!(c,Cmd::Media(_)|Cmd::OpenMusicPlayer(_))));
+        let art=cover_area(&h).center();
+        h.click(art);
+        assert!(!h.app.hold_open);
+        h.hover(mini,0.35);
+        h.click(mini);
+        assert!(h.app.hold_open);
+        h.click(mini);
+        assert!(!h.app.hold_open);
+    }
+}
+
+#[test]
+fn music_island_taskbar_drag_keeps_pointer_offset_and_only_leaves_on_long_pull(){
+    use crate::model::{Dock,Settings,TaskbarSpot};
+    use crate::display_layout::Display;
+    let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=player(800);
+    let bounds=Bounds{left:0,top:0,right:1920,bottom:1200};
+    h.app.displays=vec![Display{id:"one".into(),label:"Main".into(),bounds,work:Bounds{bottom:1140,..bounds},auto_bottom:0,primary:true,dpi:96,refresh_millihertz:60000}];
+    h.app.settings.player.position_locked=false;
+    h.app.settings.taskbar_spot=TaskbarSpot::Left;
+    let frame=|h:&mut H,p:Option<Pos2>,button:Option<bool>|{
+        let slot=taskbar_test_slot(15,920,false);
+        h.app.set_taskbar_drop(Some(slot));
+        h.app.set_taskbar_slot(h.app.settings.in_taskbar().then_some(slot));
+        h.app.update_taskbar_lane(Some(bounds),1.);
+        island_drag_frame(h,bounds,1.,p,button)
+    };
+    for _ in 0..45 {frame(&mut h,None,None);}
+    let screen=frame(&mut h,None,None);
+    let start=h.app.last_island.left_center()-screen.min.to_vec2()+egui::vec2(20.,0.);
+    let dest=start+egui::vec2(318.,-50.);
+    frame(&mut h,Some(start),Some(true));
+    frame(&mut h,Some(start+egui::vec2(12.,0.)),None);
+    for _ in 0..12 {frame(&mut h,Some(dest),None);}
+    assert!(h.app.settings.in_taskbar() && h.app.dragging_position());
+    let screen=frame(&mut h,Some(dest),Some(false));
+    let parked=h.app.last_island.left_center()-screen.min.to_vec2()+egui::vec2(20.,0.);
+    assert!((parked.x-dest.x).abs()<=2.,"grip {parked:?} wanted {dest:?}");
+    let saved=Settings::load();
+    assert!(saved.taskbar_spot.fraction().is_some() && saved.in_taskbar());
+    assert!(!h.app.hold_open && !h.app.dragging_position());
+    for _ in 0..32 {frame(&mut h,None,None);}
+    frame(&mut h,Some(parked),Some(true));
+    frame(&mut h,Some(parked-egui::vec2(0.,15.)),None);
+    let above=parked-egui::vec2(0.,151.);
+    for _ in 0..10 {frame(&mut h,Some(above),None);}
+    frame(&mut h,Some(above),Some(false));
+    assert!(!h.app.settings.in_taskbar() && h.app.floating());
+    assert!(!Settings::load().in_taskbar());
+    // Outside the taskbar, a deliberate stop just above it still docks at the bottom.
+    for _ in 0..32 {frame(&mut h,None,None);}
+    let s=frame(&mut h,None,None);
+    let pickup=h.app.last_island.center()-s.min.to_vec2();
+    frame(&mut h,Some(pickup),Some(true));
+    let bottom=Pos2::new(pickup.x,1120.);
+    for _ in 0..10 {frame(&mut h,Some(bottom),None);}
+    frame(&mut h,Some(bottom),Some(false));
+    assert!(!h.app.floating() && h.app.settings.dock==Dock::Bottom);
+    assert_eq!(Settings::load().dock,Dock::Bottom);
+}
+
+#[test]
+fn music_island_cover_toggle_reclaims_space_on_all_surfaces(){
+    use crate::model::Dock;
+    let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=player(400);
+    let original=h.app.compact_lyric_rect.unwrap();
+    h.app.settings.player.hide_cover=true;
+    for _ in 0..22 {h.frame(vec![]);}
+    assert!(h.app.compact_lyric_rect.unwrap().left()<original.left()-18.);
+    preview(&mut h,"taskbar-cover-off.png");
+    h.app.settings.expand_on_click=false;
+    h.hover(h.app.last_island.center(),0.92);
+    let panel=h.app.last_island;
+    assert!(h.app.open && h.secondary_hit.is_some());
+    let title=shape_text(&h,"晚风经过").unwrap();
+    assert!(panel.contains_rect(title));
+    assert!(shape_text(&h,"晚风把").unwrap().left()<panel.left()+26.);
+    let id=("island-art-hold",&h.media.source,&h.media.title,&h.media.album);
+    assert!(h.ctx.read_response(egui::Id::new(("card",true,id))).is_none());
+    let both=panel.union(h.secondary_hit.unwrap());let bar=h.window().bottom()-48.;
+    preview_rect(&mut h,"taskbar-both-off.png",both,Some(bar));
+    h.cmds.clear();
+    h.click(title.center());
+    assert!(h.cmds.iter().any(|c|matches!(c,Cmd::OpenMusicPlayer(_))));
+    h.app.settings.player.multiline=false;
+    h.hover(panel.center(),0.6);
+    preview(&mut h,"cover-off-single.png");
+    h.app.show_lyrics=false;
+    h.hover(panel.center(),0.6);
+    preview(&mut h,"cover-off-no-lyrics.png");
+    h.app.show_lyrics=true;
+    h.app.settings.expand_on_click=true;
+    h.app.settings.taskbar=false;
+    h.app.set_taskbar_slot(None);
+    h.app.update_taskbar_lane(None,1.);
+    for (dock,file) in [(Dock::Left,"cover-off-side.png"),(Dock::Top,"cover-off-top.png")] {
+        h.app.settings.dock=dock;
+        h.hover(egui::pos2(1.,350.),1.4);
+        assert!(!h.app.open && h.app.compact_lyric_rect.is_some());
+        preview(&mut h,file);
+    }
+}
+
+#[test]
+fn music_island_unplug_rebinds_to_laptop_without_overwriting_the_external_display(){
+    use crate::display_layout::{Display,selected};
+    let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=H::new();
+    let screen=|id:&str,primary:bool,bounds:Bounds,dpi:u32|Display{
+        id:id.into(),label:id.into(),bounds,primary,work:Bounds{bottom:bounds.bottom-60,..bounds},
+        auto_bottom:0,dpi,refresh_millihertz:60000};
+    let laptop=screen("internal",true,Bounds{left:0,top:0,right:2560,bottom:1600},144);
+    let external=screen("external",false,Bounds{left:-2560,top:-140,right:0,bottom:1300},96);
+    h.app.settings.display_id=external.id.clone();
+    h.app.settings.island_size_auto=true;
+    h.app.settings.player.hide_cover=true;
+    h.app.settings.save();
+    for (screens,id) in [(vec![laptop.clone(),external.clone()],"external"),
+                         (vec![laptop.clone()],"internal"),
+                         (vec![laptop.clone(),external.clone()],"external")] {
+        h.app.settings=crate::model::Settings::load();
+        h.app.update_displays(screens,&h.ctx);
+        let display=selected(&h.app.displays,h.app.island_display_id()).unwrap();
+        assert_eq!(display.id,id);
+        if id=="internal"{assert!(h.app.settings.island_size<=100 && display.bounds.left==0);}
+        else{assert_eq!(h.app.settings.island_size,120);}
+        assert!(h.app.settings.player.hide_cover);
+        assert_eq!(h.app.settings.display_id,"external");
+        h.app.settings.save();
+    }
+}
+
+#[test]
+fn taskbar_card_resizes_independently_at_both_ends_of_the_taskbar(){
+    use crate::model::{Settings,TaskbarSpot};
+    let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let bounds=Bounds{left:0,top:0,right:1920,bottom:1200};
+    for (dpi,right) in [(1.,false),(1.5,true)] {
+        let mut h=player(700);
+        h.app.settings.player.taskbar_card_scale=100;
+        h.app.settings.player.position_locked=right;
+        h.app.settings.taskbar_spot=if right{TaskbarSpot::Tray}else{TaskbarSpot::Left};
+        expand(&mut h);
+        h.app.hold_open=true;
+        h.cmds.clear();
+        h.app.settings.save();
+        let frame=|h:&mut H,p:Option<Pos2>,button:Option<bool>|{
+            let slot=if right{taskbar_test_slot(956,1880,true)}else{taskbar_test_slot(15,920,false)};
+            h.app.set_taskbar_slot(Some(slot));
+            h.app.update_taskbar_lane(Some(bounds),dpi);
+            let screen=island_drag_frame(h,bounds,dpi,p,button);
+            let resident=h.secondary_hit.expect("resident capsule").translate(-screen.min.to_vec2());
+            (h.app.last_island.translate(-screen.min.to_vec2()),resident)
+        };
+        for _ in 0..6 {frame(&mut h,None,None);}
+        let (mut panel,initial)=frame(&mut h,None,None);
+        assert!((panel.width()-512.).abs()<1.);
+        let point=|r:Rect|if right{r.left_top()+egui::vec2(12.,12.)}else{r.right_top()+egui::vec2(-12.,12.)};
+        for (dy,target) in [(-93.,150),(-230.,200),(350.,80)] {
+            let start=point(panel);
+            frame(&mut h,Some(start),None);
+            assert!(matches!(h.cursor_icon,egui::CursorIcon::ResizeNwSe|egui::CursorIcon::ResizeNeSw));
+            let old=h.app.settings.player.taskbar_card_scale;
+            frame(&mut h,Some(start),Some(true));
+            let end=start+egui::vec2(0.,dy);
+            for _ in 0..4 {frame(&mut h,Some(end),None);}
+            assert_eq!(Settings::load().player.taskbar_card_scale,old,"no write during drag");
+            frame(&mut h,Some(end),Some(false));
+            let (next,resident)=frame(&mut h,Some(end),None);
+            let (still,_)=frame(&mut h,None,None);
+            assert!(still.left()>=0. && still.right()<=1920./dpi && still.top()>0.,"{still:?}");
+            assert!((next.width()-still.width()).abs()<0.05);
+            assert!((next.width()/next.height()-512./186.).abs()<0.01);
+            assert!((next.width()-512.*target as f32/100.).abs()<1.,"{next:?} {target}");
+            assert!((next.bottom()-panel.bottom()).abs()<1.);
+            assert!(resident.min.distance(initial.min)*dpi<1.1 && resident.max.distance(initial.max)*dpi<1.1,
+                "resident moved from {initial:?} to {resident:?}");
+            if dpi==1. && target==150 && h.music_preview.is_some() {
+                let w=(h.app.requested_horizontal_width()/64.).ceil()*64.;
+                let canvas=h.app.canvas(w);
+                let raster=h.music_preview.as_mut().unwrap();
+                raster.w=canvas.width.ceil() as usize;
+                raster.h=canvas.height.ceil() as usize;
+                raster.buf.resize(raster.w*raster.h,[0.;4]);
+                let combined=h.app.last_island.union(h.secondary_hit.unwrap());
+                preview_rect(&mut h,"taskbar-150.png",combined,Some(canvas.height-48.));
+            }
+            assert_eq!(Settings::load().player.taskbar_card_scale,target);
+            assert!(!h.app.dragging_position() && h.app.hold_open && h.cmds.is_empty());
+            panel=next;
+        }
+    }
+}
+
+#[test]
+fn taskbar_card_shrinks_with_all_click_targets_and_keeps_capsule_unscaled(){
+    let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=player(410);
+    let home=h.app.last_island;
+    h.app.settings.player.taskbar_card_scale=80;
+    expand(&mut h);
+    let panel=h.app.last_island;
+    assert_eq!(h.secondary_hit,Some(home));
+    assert!((panel.width()-409.6).abs()<0.1);
+    assert!((cover_area(&h).width()-148.8).abs()<0.1);
+    let bar=h.window().bottom()-48.;
+    preview_rect(&mut h,"taskbar-80.png",panel.union(home),Some(bar));
+    h.cmds.clear();
+    let skip=shape_text(&h,"远处的船").unwrap().center();
+    h.click(skip);
+    assert!(h.cmds.iter().any(|c|matches!(c,Cmd::Media(Transport::Seek(_)))));
+    h.app.settings.taskbar=false;
+    h.app.set_taskbar_slot(None);
+    h.app.update_taskbar_lane(None,1.);
+    h.app.hold_open=true;
+    for _ in 0..64 {h.frame(vec![]);}
+    assert!((h.app.last_island.width()-512.).abs()<0.5);
+}
+
+#[test]
+fn taskbar_card_escape_during_edge_drag_restores_the_previous_size() {
+    let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=player(410);
+    h.app.settings.player.taskbar_card_scale=100;
+    h.app.settings.player.position_locked=false;
+    expand(&mut h);
+    h.app.hold_open=true;
+    h.cmds.clear();
+    h.app.settings.save();
+    let panel=h.app.last_island;
+    let start=panel.center_top()+egui::vec2(0.,3.);
+    h.hover(start,0.10);
+    assert_eq!(h.cursor_icon,egui::CursorIcon::ResizeVertical);
+    let button=|pos,pressed|egui::Event::PointerButton {
+        pos,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()
+    };
+    h.frame(vec![button(start,true)]);
+    let end=start+egui::vec2(0.,28.);
+    h.cursor=Some(end);
+    h.frame(vec![egui::Event::PointerMoved(end)]);
+    // last_island is the input hit-test area from the previous paint.
+    h.frame(vec![]);
+    assert!(h.app.last_island.width()<panel.width()-40. && h.app.needs_drag_input(),
+        "edge drag {panel:?} -> {:?}, active={}", h.app.last_island,h.app.needs_drag_input());
+    h.frame(vec![egui::Event::Key { key:egui::Key::Escape,physical_key:None,pressed:true,
+        repeat:false,modifiers:Default::default() }]);
+    h.frame(vec![button(end,false)]);
+    assert!(!h.app.needs_drag_input() && !h.app.full_player_open());
+    assert!((h.app.last_island.width()-panel.width()).abs()<1.);
+    assert_eq!(crate::model::Settings::load().player.taskbar_card_scale,100);
+    assert!(h.cmds.is_empty());
 }

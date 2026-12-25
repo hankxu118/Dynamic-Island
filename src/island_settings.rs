@@ -6,7 +6,7 @@ use crate::settings_theme::SettingsTheme;
 #[path="mac_window.rs"] mod window;
 #[path="mac_previews.rs"] mod previews;
 use self::mac::{group,divider,caption,row,toggle_row,button,segmented,segments,title};
-use self::previews::{cover_art,lyric_sample,screen,shapes,stage,swatches,themes,Capsule,Cover,Place};
+use self::previews::{cover_art,lyric_sample,monitors,screen,shapes,stage,swatches,themes,Capsule,Cover,Place};
 use egui::{Ui,pos2,vec2};
 
 fn version_label() -> String {
@@ -61,6 +61,14 @@ impl App {
         }
     }
 
+    /// Width of the island in its current shape. Only the floating capsule has
+    /// the extra length of the round ends.
+    fn shown_width(&self)->u32 {
+        let round=if self.settings.in_taskbar(){self.settings.taskbar_pill}
+            else{self.settings.island_shape!=IslandShape::Notch};
+        if round{self.settings.player.capsule_width()}else{self.settings.player.bar_width}
+    }
+
     /// Texture and centred square crop of the current album cover.
     fn album_cover(&self)->Cover {
         self.music_artwork.as_ref().filter(|_|self.settings.player.enabled).map(|(image,texture)|{
@@ -83,7 +91,16 @@ impl App {
 
     fn settings_playback(&mut self,ui:&mut Ui) {
         let enabled=self.settings.player.enabled;
-        lyric_sample(ui,enabled && (self.settings.island_lyrics || self.settings.lyrics_enabled),self.settings.player.highlight);
+        // Negative values show the lyrics earlier. Nothing is shown while off.
+        let adjustment=self.lyric_sync_adjustment_ms().filter(|_|self.settings.player.auto_lyric_sync);
+        let seconds=format!("{:.2}",adjustment.unwrap_or(0).unsigned_abs() as f32/1000.0);
+        let sync_hint:String=match adjustment {
+            Some(ms) if ms<=-10=>crate::tr!("本曲已提前 {} 秒，仍可手动微调。","This song is shifted {} s earlier. You can still fine-tune it."; seconds),
+            Some(ms) if ms>=10=>crate::tr!("本曲已延后 {} 秒，仍可手动微调。","This song is shifted {} s later. You can still fine-tune it."; seconds),
+            _=>crate::tr!("仅补偿当前曲目，仍可手动微调。无可靠参照时保持手动值。","Corrects this song only. You can still fine-tune, and your offset stays without a reliable match.").to_owned(),
+        };
+        lyric_sample(ui,enabled && (self.settings.island_lyrics || self.settings.lyrics_enabled),
+            self.settings.player.highlight,self.settings.player.bold_lyrics);
         let mut open=false;
         title(ui,crate::tr!("音乐","Music"));
         group(ui,|ui|{
@@ -137,6 +154,19 @@ impl App {
                         &mut self.settings.player.highlight);
                 });
                 divider(ui);
+                // The weight works with and without the highlight.
+                ui.add_enabled_ui(self.settings.island_lyrics || self.settings.lyrics_enabled,|ui| {
+                    toggle_row(ui,crate::tr!("歌词加粗","Bold lyrics"),
+                        crate::tr!("关闭时使用常规字重。","Uses regular weight when off."),
+                        &mut self.settings.player.bold_lyrics);
+                });
+                divider(ui);
+                // Adds to the manual offset below, which always stays adjustable.
+                ui.add_enabled_ui(self.settings.island_lyrics || self.settings.lyrics_enabled,|ui| {
+                    toggle_row(ui,crate::tr!("自动校准歌词","Auto-sync lyrics"),&sync_hint,
+                        &mut self.settings.player.auto_lyric_sync);
+                });
+                divider(ui);
                 row(ui,crate::tr!("时间偏移","Timing offset"),
                     crate::tr!("歌词慢了就调大，快了就调小。","Increase if lyrics lag, decrease if early."),150.0,|ui|{
                     mac::time_control(ui,&mut self.settings.lyric_delay_ms);
@@ -145,9 +175,27 @@ impl App {
             title(ui,crate::tr!("播放来源","Playback sources"));
             group(ui,|ui|{
                 toggle_row(ui,crate::tr!("浏览器音乐","Browser music"),
-                    crate::tr!("浏览器只提供歌名时不查询歌词。","Skip lyrics when only a title is available."),&mut self.settings.browser_audio);
+                    crate::tr!("开启后才读取浏览器的播放信息，只有歌名时不查询歌词。","Reads browser playback only when on. Skips lyrics if only a title is available."),&mut self.settings.browser_audio);
                 divider(ui);
-                row(ui,crate::tr!("音乐应用","Music apps"),"",130.0,|ui|{
+                // Detection only runs while music is on. Up to three names are
+                // listed, the rest are counted to keep the row short.
+                let detected=if self.settings.player.enabled {
+                        Some(self.music_launcher.detected_names(ui.ctx()))
+                    }else{None};
+                let apps_hint:String=match detected {
+                    None=>String::new(),
+                    Some(None)=>crate::tr!("正在识别播放器…","Looking for players…").to_owned(),
+                    Some(Some(names)) if names.is_empty()=>
+                        crate::tr!("未识别到播放器，可手动添加。","No players detected. You can add one manually.").to_owned(),
+                    Some(Some(names))=>{
+                        let shown=names.len().min(3);
+                        let rest=names.len()-shown;
+                        let mut list=names[..shown].join(crate::tr!("、",", "));
+                        if rest>0 {list.push_str(&crate::tr!("，另有 {} 款"," and {} more"; rest));}
+                        crate::tr!("已识别：{}","Detected: {}"; list)
+                    }
+                };
+                row(ui,crate::tr!("音乐应用","Music apps"),&apps_hint,130.0,|ui|{
                     if button(ui,crate::tr!("添加应用…","Add App…"),94.0).clicked(){self.music_picker.show(ui.ctx());}
                 });
                 let mut remove=None;
@@ -161,7 +209,7 @@ impl App {
                 }
                 if let Some(i)=remove{self.settings.music_apps.remove(i);}
             });
-            caption(ui,crate::tr!("没有播放音乐时，可从灵动岛打开已识别和手动添加的播放器。","When nothing is playing, open a detected or manually added player from the island."));
+            caption(ui,crate::tr!("没有播放音乐时，可从灵动岛打开已识别或手动添加的播放器。缺少的可手动补充，同款优先使用手动添加的。","When nothing is playing, open a detected or manually added player from the island. Add any that are missing. Manually added apps take priority."));
         });
     }
 
@@ -173,18 +221,27 @@ impl App {
             else{crate::rtl_text::display(&self.media.title).into_owned()};
         // The stage shows the shape. Its place belongs to the position page, so
         // only an attached island leaves the middle for its edge.
-        let notch=!self.settings.in_taskbar() && !self.settings.dock.is_side() && self.settings.island_shape==IslandShape::Notch;
+        let notch=!self.settings.in_taskbar() && self.settings.island_shape==IslandShape::Notch;
         stage(ui,&Capsule{
-            width:self.settings.player.capsule_width() as f32,
-            round:self.settings.player.round_capsule,
+            width:self.shown_width() as f32,
             size:self.settings.island_size as f32,
             color:mode,cover,text:&playing,
+            hide_cover:self.settings.player.hide_cover,
             anchor:if !notch{0.5}else if self.settings.dock==Dock::Bottom{1.0}else{0.0},
             notch,
             progress:self.settings.player.progress,
+            progress_color:self.music_progress_color(),
         });
-        // The sliders stay close to the outline they change.
         ui.add_space(12.0);
+        group(ui,|ui|{
+            // Independent of the background and of whether the bar shows.
+            toggle_row(ui,crate::tr!("进度条跟随封面","Match progress to artwork"),
+                crate::tr!("关闭时使用中性色。","Uses a neutral color when off."),
+                &mut self.settings.player.progress_album_color);
+            divider(ui);
+            toggle_row(ui,crate::tr!("播放进度","Progress bar"),crate::tr!("拖动歌词下方的进度条可跳转。","Drag below the lyrics to seek."),&mut self.settings.player.progress);
+        });
+        ui.add_space(14.0);
         group(ui,|ui|{
             let hint=if !self.settings.island_size_auto {String::new()}
                 else{crate::tr!("已适配当前显示屏，现为 {}%。","Fits this display, now {}%."; self.settings.island_size)};
@@ -206,7 +263,7 @@ impl App {
                 // Shows the real width. The stored base width leaves out the
                 // extra length of the round shape.
                 let base=self.settings.player.bar_width as i32;
-                let extra=self.settings.player.capsule_width() as i32-base;
+                let extra=self.shown_width() as i32-base;
                 let mut width=base+extra;
                 mac::slide(ui,&mut width,200+extra,400+extra,10,"");
                 self.settings.player.bar_width=(width-extra) as u32;
@@ -214,15 +271,13 @@ impl App {
         });
         title(ui,crate::tr!("外形与配色","Shape & color"));
         group(ui,|ui|{
-            // An attached or embedded island has neither shape, so no picture is
-            // marked then. Only a click applies a shape and the capsule style.
+            // The taskbar keeps its own choice, apart from the screen edges.
             let taskbar=self.settings.in_taskbar();
             let plain=if taskbar{!self.settings.taskbar_pill}else{self.settings.island_shape==IslandShape::Notch};
-            let shape=if plain{2}else if self.settings.player.round_capsule{1}else{0};
-            if let Some(next)=shapes(ui,[crate::tr!("圆角矩形","Rounded rectangle"),crate::tr!("圆头","Pill")],shape,cover){
-                self.settings.player.round_capsule=next==1;
-                if taskbar {self.settings.taskbar_pill=true;}
-                else{self.settings.island_shape=IslandShape::Pill;}
+            let other=if taskbar{crate::tr!("嵌入","Embedded")}else{crate::tr!("贴边","Notch")};
+            if let Some(next)=shapes(ui,[crate::tr!("胶囊","Pill"),other],usize::from(plain),taskbar,cover){
+                if taskbar {self.settings.taskbar_pill=next==0;}
+                else{self.settings.island_shape=if next==0{IslandShape::Pill}else{IslandShape::Notch};}
             }
             divider(ui);
             if let Some(color)=swatches(ui,[crate::tr!("跟随封面","Album color"),crate::tr!("纯黑","Black"),crate::tr!("纯白","White")],mode,cover){
@@ -234,8 +289,6 @@ impl App {
         title(ui,crate::tr!("收起时","When collapsed"));
         group(ui,|ui|{
             toggle_row(ui,crate::tr!("快捷控制","Quick controls"),crate::tr!("悬停时显示上一首、播放和下一首。","Show transport controls on hover."),&mut self.settings.player.controls);
-            divider(ui);
-            toggle_row(ui,crate::tr!("播放进度","Progress bar"),crate::tr!("拖动歌词下方的进度条可跳转。","Drag below the lyrics to seek."),&mut self.settings.player.progress);
             divider(ui);
             toggle_row(ui,crate::tr!("空闲时隐藏","Hide when idle"),crate::tr!("没有播放会话时隐藏，暂停时仍显示时间。","Hide when no player is active. The time stays while paused."),&mut self.settings.player.hide_idle);
         });
@@ -260,17 +313,45 @@ impl App {
     }
 
     fn settings_music_position(&mut self,ui:&mut Ui) {
-        let place=if self.settings.in_taskbar() {
-                Place::Taskbar(self.settings.taskbar_spot==TaskbarSpot::Tray)
+        let floating=self.floating();
+        let place=if let Some([x,y])=self.settings.player.floating_position.filter(|_|floating) {
+                Place::Floating(x as f32/10000.0,y as f32/10000.0)
+            }else if self.settings.in_taskbar() {
+                let spot=self.settings.taskbar_spot;
+                Place::Taskbar(spot.fraction().unwrap_or(if spot==TaskbarSpot::Tray{0.83}else{0.17}))
             }else if self.settings.dock==Dock::Left {Place::Left}
             else if self.settings.dock==Dock::Right {Place::Right}
             else if self.settings.dock==Dock::Bottom {Place::Bottom}
             else{Place::Top};
-        screen(ui,place,self.settings.island_shape==IslandShape::Notch,&mut self.settings.island_offset);
+        let notch=self.settings.island_shape==IslandShape::Notch;
+        if self.displays.len()>1 {
+            let target=monitors(ui,place,notch,self.settings.island_offset,|area|self.display_preview(area));
+            if let Some((area,point))=target {self.place_on_display(area,point);}
+            caption(ui,crate::tr!("点按或拖动，可选择显示屏和停靠边。","Click or drag to choose a display and an edge."));
+        }else{
+            match screen(ui,place,notch,&mut self.settings.island_offset) {
+                None=>{}
+                Some(Place::Taskbar(x))=>{self.settings.taskbar_spot=TaskbarSpot::from_fraction(x);}
+                Some(Place::Floating(x,y))=>{
+                    self.settings.player.floating_position=Some([x,y].map(|v|(v*10000.0).round() as u16));
+                }
+                // Dropped on an edge, the offset is already set.
+                Some(edge)=>{
+                    self.settings.dock=match edge {
+                        Place::Bottom=>Dock::Bottom,
+                        Place::Left=>Dock::Left,
+                        Place::Right=>Dock::Right,
+                        _=>Dock::Top,
+                    };
+                    self.settings.taskbar=false;
+                    self.settings.player.floating_position=None;
+                }
+            }
+        }
         ui.add_space(12.0);
         group(ui,|ui|{
-            // 3 selects no segment: a side edge is set in the row below.
-            let current:usize=if self.settings.in_taskbar(){2}else if self.settings.dock.is_side(){3}
+            // 3 selects no segment: floating, or a side edge set in the row below.
+            let current:usize=if floating{3}else if self.settings.in_taskbar(){2}else if self.settings.dock.is_side(){3}
                 else if self.settings.dock==Dock::Bottom{1}else{0};
             let mut pos=current;
             row(ui,crate::tr!("停靠位置","Dock position"),"",240.0,|ui|{
@@ -280,22 +361,28 @@ impl App {
             if pos!=current {
                 self.settings.dock=if pos==0 {Dock::Top}else{Dock::Bottom};
                 self.settings.taskbar=pos==2;
+                self.settings.player.floating_position=None;
                 self.settings.island_offset=0;
             }
             divider(ui);
             row(ui,crate::tr!("左右两侧","Side edges"),"",185.0,|ui|{
-                // None while the island is at the top, bottom or taskbar.
-                let was_side=!self.settings.in_taskbar() && self.settings.dock.is_side();
+                // None while the island floats or is at the top, bottom or taskbar.
+                let was_side=!floating && !self.settings.in_taskbar() && self.settings.dock.is_side();
                 let mut left=was_side.then(||self.settings.dock==Dock::Left);
                 if segmented(ui,&mut left,&[(Some(true),crate::tr!("左侧","Left")),(Some(false),crate::tr!("右侧","Right"))],82.0) {
                     self.settings.dock=if left==Some(true) {Dock::Left}else{Dock::Right};
                     self.settings.taskbar=false;
+                    self.settings.player.floating_position=None;
                     // Both sides share the vertical axis, so the height is kept.
                     if !was_side {self.settings.island_offset=0;}
                 }
             });
         });
-        caption(ui,crate::tr!("也可右键灵动岛选「取消固定」，再按住封面或空白处拖动贴边，按 Esc 可取消。","Or right-click the island and choose Unpin, then drag its cover or an empty area to an edge. Press Esc to cancel."));
+        caption(ui,if self.settings.in_taskbar() {
+            crate::tr!("右键灵动岛选「取消固定」后，可沿任务栏左右拖动，用力上拉即可离开。","Right-click the island and choose Unpin, then drag it along the taskbar. Pull up firmly to leave.")
+        }else{
+            crate::tr!("也可右键灵动岛选「取消固定」，再按住封面或空白处拖动贴边，按 Esc 可取消。","Or right-click the island and choose Unpin, then drag its cover or an empty area to an edge. Press Esc to cancel.")
+        });
         ui.add_space(14.0);
         group(ui,|ui|{
             let follow=self.follows_cursor();
@@ -317,29 +404,24 @@ impl App {
             });
         });
         title(ui,crate::tr!("微调","Fine-tune"));
-        group(ui,|ui|{
+        // These values belong to a docked island.
+        ui.add_enabled_ui(!floating,|ui|group(ui,|ui|{
             if self.settings.in_taskbar() {
-                row(ui,crate::tr!("任务栏位置","Taskbar"),"",249.0,|ui|{
+                // A dragged position selects no segment, the hint names it.
+                let hint=if self.settings.taskbar_spot.fraction().is_some(){crate::tr!("自定义位置","Custom position")}else{""};
+                row(ui,crate::tr!("任务栏位置","Taskbar"),hint,249.0,|ui|{
                     let spots=TaskbarSpot::ALL.map(|spot|(spot,spot.label()));
                     segmented(ui,&mut self.settings.taskbar_spot,&spots,77.0);
                 });
-                divider(ui);
-                row(ui,crate::tr!("样式","Style"),"",185.0,|ui|{
-                    segmented(ui,&mut self.settings.taskbar_pill,&[(true,crate::tr!("胶囊","Pill")),(false,crate::tr!("嵌入","Embedded"))],83.0);
-                });
             }else{
                 let side=self.settings.dock.is_side();
-                row(ui,crate::tr!("形状","Shape"),"",183.0,|ui|{
-                    segmented(ui,&mut self.settings.island_shape,&[(IslandShape::Pill,crate::tr!("胶囊","Pill")),(IslandShape::Notch,crate::tr!("贴边","Notch"))],82.0);
-                });
-                divider(ui);
                 let offset_name=if side{crate::tr!("垂直位置","Vertical offset")}else{crate::tr!("水平位置","Offset")};
                 row(ui,offset_name,"",262.0,|ui|{
                     mac::slide(ui,&mut self.settings.island_offset,-100,100,1,"");
                     if self.settings.island_offset!=0 && button(ui,crate::tr!("居中","Center"),52.0).clicked(){self.settings.island_offset=0;}
                 });
             }
-        });
+        }));
         if self.settings.in_taskbar(){
             caption(ui,crate::tr!("空位不足时，灵动岛会自动移到任务栏上方。","If space is limited, the island moves above the taskbar."));
         }

@@ -46,6 +46,158 @@ impl Reader {
     }
 }
 
+/// Only the per-player peak meter is read. No capture device or audio buffer.
+/// Never queue multiple reads behind a slow driver on the existing volume lane.
+#[derive(Default)]
+pub(crate) struct PeakReader {
+    stream: Option<PeakStream>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Level {
+    pub energy: f32,
+    pub left: f32,
+    pub right: f32,
+}
+
+impl Level {
+    pub fn mono(energy:f32)->Self {Self {energy,left:energy,right:energy}}
+    fn channels(values:&[f32])->Option<Self> {
+        if values.len()<2 || !values.iter().all(|v|v.is_finite() && (0.0..=1.0).contains(v)) {return None;}
+        Some(Self {
+            energy:(values.iter().map(|v|v*v).sum::<f32>() / values.len() as f32).sqrt(),
+            left:values[0], right:values[1],
+        })
+    }
+}
+
+type Peak = (Instant, Option<Level>);
+struct PeakStream {
+    source: Arc<str>,
+    sender: mpsc::SyncSender<Peak>,
+    receiver: mpsc::Receiver<Peak>,
+    pending: bool,
+    next: Instant,
+}
+
+impl PeakReader {
+    pub fn sample(&mut self, source: &str, at: f64) -> Option<(f64, Level)> {
+        if source.is_empty() { self.stream = None; return None; }
+        let now = Instant::now();
+        if self.stream.as_ref().is_none_or(|stream| stream.source.as_ref() != source) {
+            let (sender, receiver) = mpsc::sync_channel(1);
+            self.stream = Some(PeakStream {
+                source: Arc::from(source), sender, receiver, pending: false, next: now,
+            });
+        }
+        let stream = self.stream.as_mut()?;
+        let mut point = None;
+        if stream.pending {
+            let (stamp, value) = stream.receiver.try_recv().ok()?;
+            stream.pending = false;
+            let age = now.saturating_duration_since(stamp);
+            if age < Duration::from_millis(110) {
+                point = value.map(|peak| (at - age.as_secs_f64(), peak));
+            }
+            // A routed-away player can regain a local stream at any time.
+            // Probe cached sessions cheaply. Enumeration has its own slower limit.
+            if value.is_none() { stream.next = now + Duration::from_millis(180); }
+        }
+        if now >= stream.next {
+            stream.next = now + Duration::from_millis(30);
+            let tx = stream.sender.clone();
+            let name = stream.source.clone();
+            stream.pending = submit(Box::new(move || {
+                let level = if now.elapsed() < Duration::from_millis(90) { player_peak(&name) } else { None };
+                let _ = tx.try_send((Instant::now(), level));
+            }));
+        }
+        point
+    }
+}
+
+#[cfg(windows)]
+fn player_peak(source: &str) -> Option<Level> {
+    use windows::{core::Interface, Win32::Media::Audio::Endpoints::IAudioMeterInformation};
+    use windows::Win32::Media::Audio::{AudioSessionStateActive,IAudioSessionControl};
+    struct Meter {
+        session: IAudioSessionControl,
+        peak: IAudioMeterInformation,
+        channels: Option<usize>,
+    }
+    struct MeterSet {
+        source: String,
+        checked: Instant,
+        meters: Vec<Meter>,
+        missing: bool,
+    }
+    thread_local! {
+        static METERS: std::cell::RefCell<Option<MeterSet>> = const { std::cell::RefCell::new(None) };
+    }
+    METERS.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if slot.as_ref().is_none_or(|set| {
+            let ttl=if set.missing {Duration::from_millis(650)}else{Duration::from_secs(4)};
+            set.source!=source || set.checked.elapsed()>=ttl
+        }) {
+            let meters=platform::meter_sessions(source).into_iter().filter_map(|session| {
+                let peak=session.cast::<IAudioMeterInformation>().ok()?;
+                Some(Meter{session,peak,channels:None})
+            }).collect();
+            *slot=Some(MeterSet{source:source.to_owned(),checked:Instant::now(),meters,missing:false});
+        }
+        let set=slot.as_mut()?;
+        let result=set.meters.iter_mut().filter_map(|entry| unsafe {
+            // Apple can leave the previous render session open with a perfectly
+            // valid zero meter. Do not confuse it with silence on a live stream.
+            if entry.session.GetState().ok()!=Some(AudioSessionStateActive) {
+                entry.channels=None;
+                return None;
+            }
+            let meter=&entry.peak;
+            let channels=*entry.channels.get_or_insert_with(||meter.GetMeteringChannelCount().unwrap_or(1) as usize);
+            // One hard-limited channel should not mask variations in the other.
+            // Use only the mixer's peak scalars and fall back to the mono peak.
+            let mut peaks=[0.0_f32;8];
+            if (2..=8).contains(&channels) {
+                let values=&mut peaks[..channels];
+                if meter.GetChannelsPeakValues(values).is_ok() {
+                    if let Some(level)=Level::channels(values){return Some(level);}
+                }
+            }
+            meter.GetPeakValue().ok()
+                .filter(|v| v.is_finite() && (0.0..=1.0).contains(v)).map(Level::mono)
+        }).max_by(|a,b|a.energy.total_cmp(&b.energy));
+        set.missing=result.is_none();
+        result
+    })
+}
+#[cfg(not(windows))]
+fn player_peak(_: &str) -> Option<Level> { None }
+
+#[cfg(all(windows,test))]
+#[test]
+#[ignore="Only read the selected Windows music session meter, with no playback control"]
+fn live_peak_read_only() {
+    let name=std::env::var("ISLAND_METER_TEST_PLAYER").unwrap();
+    let mut reader=PeakReader::default();
+    let mut points=0;
+    let mut audible=0;
+    let mut bins=[false;101];
+    for _ in 0..45 {
+        if let Some((_,peak))=reader.sample(&name,0.0) {
+            points+=1;
+            let peak=peak.energy;
+            bins[(peak*100.).round() as usize]=true;
+            if peak>0.0 {audible+=1;}
+        }
+        std::thread::sleep(Duration::from_millis(35));
+    }
+    println!("valid peak samples={points} nonzero={audible}, distinct levels={}",bins.iter().filter(|&&v|v).count());
+    assert!(points>=5 && audible>0 && bins.iter().filter(|&&v|v).count()>1,
+        "expected a playing local track with changing levels, not just successful reads");
+}
+
 pub(crate) fn executable(source:&str)->Option<String> {
     let source=source.to_lowercase();
     match source.as_str() {
@@ -59,10 +211,18 @@ pub(crate) fn executable(source:&str)->Option<String> {
     }
 }
 
+/// An exact basename is required even for packaged apps. App IDs are still
+/// checked after this inexpensive first pass over the OS-provided process list.
+pub(crate) fn process_exe(source:&str)->Option<String> {
+    if crate::smtc::apple_music::is_source(source){return Some("AppleMusic.exe".into());}
+    if source.eq_ignore_ascii_case("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify"){return Some("Spotify.exe".into());}
+    executable(source)
+}
+
 #[cfg(windows)]
 mod platform {
     use windows::{core::Interface,Win32::{
-        Media::Audio::{AudioSessionStateExpired,IAudioSessionControl2,IAudioSessionManager2,IMMDeviceEnumerator,ISimpleAudioVolume,MMDeviceEnumerator,DEVICE_STATE_ACTIVE,eRender},
+        Media::Audio::{AudioSessionStateExpired,IAudioSessionControl,IAudioSessionControl2,IAudioSessionManager2,IMMDeviceEnumerator,ISimpleAudioVolume,MMDeviceEnumerator,DEVICE_STATE_ACTIVE,eRender},
         System::Com::{CoCreateInstance,CoInitializeEx,CLSCTX_ALL,COINIT_MULTITHREADED},
     }};
 
@@ -73,7 +233,22 @@ mod platform {
     }
 
     pub fn sessions(source:&str)->Vec<ISimpleAudioVolume> {
-        if source.is_empty(){return Vec::new();}
+        enumerate(source,false).into_iter().filter_map(|session|session.cast().ok()).collect()
+    }
+
+    // Only the read-only meter may look at the secondary playback process.
+    // Volume and mute commands retain their exact original session identity.
+    pub fn meter_sessions(source:&str)->Vec<IAudioSessionControl> {
+        enumerate(source,crate::smtc::apple_music::is_source(source))
+    }
+
+    fn enumerate(source:&str,include_worker:bool)->Vec<IAudioSessionControl> {
+        let Some(exe)=super::process_exe(source) else{return Vec::new();};
+        let mut candidates=vec![exe.as_str()];
+        if source.eq_ignore_ascii_case("kwmusic.exe"){candidates.push("KwService.exe");}
+        if include_worker {candidates.push("AMPLibraryAgent.exe");}
+        let pids=crate::smtc::player_process::pids_named_any(&candidates);
+        if pids.is_empty(){return Vec::new();}
         unsafe {
             // 采样、控制各用自己的 COM 线程与枚举器，不跨线程传递音频接口。
             thread_local!{static ENUMERATOR:Option<IMMDeviceEnumerator>=unsafe{
@@ -81,23 +256,25 @@ mod platform {
                 CoCreateInstance(&MMDeviceEnumerator,None,CLSCTX_ALL).ok()
             };}
             ENUMERATOR.with(|enumerator|{
-                let mut volumes=Vec::new();
-                let Some(enumerator)=enumerator else{return volumes;};
+                let mut matched=Vec::new();
+                let Some(enumerator)=enumerator else{return matched;};
                 // 应用可能被路由到非默认输出，遍历当前可用的播放设备。
-                let Ok(devices)=enumerator.EnumAudioEndpoints(eRender,DEVICE_STATE_ACTIVE) else{return volumes;};
+                let Ok(devices)=enumerator.EnumAudioEndpoints(eRender,DEVICE_STATE_ACTIVE) else{return matched;};
                 for d in 0..devices.GetCount().unwrap_or(0) {
                     let Ok(device)=devices.Item(d) else{continue;};
                     let Ok(manager)=device.Activate::<IAudioSessionManager2>(CLSCTX_ALL,None) else{continue;};
                     let Ok(sessions)=manager.GetSessionEnumerator() else{continue;};
                     for s in 0..sessions.GetCount().unwrap_or(0) {
                         let Ok(session)=sessions.GetSession(s) else{continue;};
-                        if session.GetState().ok()==Some(AudioSessionStateExpired){continue;}
                         let Ok(control)=session.cast::<IAudioSessionControl2>() else{continue;};
-                        if !control.GetProcessId().ok().is_some_and(|pid|matches(pid,source)){continue;}
-                        if let Ok(volume)=session.cast::<ISimpleAudioVolume>(){volumes.push(volume);}
+                        let Ok(pid)=control.GetProcessId() else{continue;};
+                        if !pids.contains(&pid) || !(matches(pid,source)
+                            || (include_worker && crate::smtc::player_process::apple_audio_worker(pid))){continue;}
+                        if session.GetState().ok()==Some(AudioSessionStateExpired){continue;}
+                        matched.push(session);
                     }
                 }
-                volumes
+                matched
             })
         }
     }

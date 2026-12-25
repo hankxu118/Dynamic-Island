@@ -28,8 +28,8 @@ fn player_index(id: &str) -> Option<usize> {
     let name = id.rsplit(['\\','/']).next()?.to_ascii_lowercase();
     Some(match name.as_str() {
         "cloudmusic.exe" => 0,
-        "tencent.qqmusic" | "qqmusic.exe" => 1,
-        "com.soda.music" | "sodamusic.exe" | "sodamusiclauncher.exe" => 2,
+        "tencent.qqmusic" | "qqmusic" | "qqmusic.exe" => 1,
+        "汽水音乐" | "com.soda.music" | "sodamusic.exe" | "sodamusiclauncher.exe" => 2,
         "kugou" | "kugou.exe" => 3,
         "kwmusic.exe" => 4,
         "bodian_pc.exe" => 5,
@@ -37,6 +37,11 @@ fn player_index(id: &str) -> Option<usize> {
         "spotify" | "spotifymusic" | "spotify.exe" | "spotifyab.spotifymusic_zpdnekdrzrea0!spotify" => 7,
         _ => return None,
     })
+}
+
+/// Treat Windows media identities as whole IDs, never as paths or titles.
+pub(crate) fn known_source(source:&str)->bool {
+    !source.contains(['\\','/',':','\0','"']) && player_index(source).is_some()
 }
 
 struct Player {
@@ -100,41 +105,9 @@ fn registered_player(id:&str,exists:impl FnOnce(&Path)->bool)->Option<(usize,Pat
 }
 
 #[cfg(windows)]
-fn discover(ctx: &egui::Context) -> Vec<Player> {
-    use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED};
-    use windows::Win32::UI::Shell::{BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem,
-        KF_FLAG_DEFAULT, SHGetKnownFolderItem, SIGDN_PARENTRELATIVEPARSING};
-
-    unsafe fn enumerate(ctx: &egui::Context) -> windows::core::Result<Vec<Player>> {
-        let folder: IShellItem = SHGetKnownFolderItem(&FOLDERID_AppsFolder, KF_FLAG_DEFAULT, None)?;
-        let items: IEnumShellItems = folder.BindToHandler(None, &BHID_EnumItems)?;
-        let mut players = Vec::new();
-        loop {
-            let mut slot = [None];
-            items.Next(&mut slot, None)?;
-            let Some(item) = slot[0].take() else { break };
-            let Ok(raw) = item.GetDisplayName(SIGDN_PARENTRELATIVEPARSING) else { continue };
-            let id = raw.to_string();
-            CoTaskMemFree(Some(raw.0.cast()));
-            let Ok(id) = id else { continue };
-            let Some((index,target)) = registered_player(&id,Path::is_file) else { continue };
-            if players.iter().any(|p: &Player| p.index == index) { continue; }
-            let icon = crate::icons::app_icon(&target).map(|image| {
-                ctx.load_texture(PLAYERS[index], image, egui::TextureOptions::LINEAR)
-            });
-            players.push(Player { index, target, icon });
-        }
-        players.sort_by_key(|p| p.index);
-        Ok(players)
-    }
-
-    unsafe {
-        if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_err() { return Vec::new(); }
-        let players = enumerate(ctx).unwrap_or_default();
-        CoUninitialize();
-        players
-    }
-}
+mod discovery;
+#[cfg(windows)]
+use discovery::discover;
 
 fn executable(path:&Path)->bool {
     path.is_absolute() && !path.to_string_lossy().starts_with(['\\','/'])
@@ -163,7 +136,7 @@ fn from_file(path:PathBuf)->Result<Candidate,&'static str>{
     let target=target.to_string_lossy().into_owned();
     let name=if shortcut {None}else{crate::system::executable_description(&target)}
         .unwrap_or_else(||path.file_stem().unwrap_or_default().to_string_lossy().into_owned());
-    Ok(Candidate{path:target.clone(),title:target,name})
+    Ok(Candidate{path:target,name})
 }
 
 pub(crate) fn browse()->Result<Option<Candidate>,&'static str>{
@@ -174,6 +147,37 @@ pub(crate) fn browse()->Result<Option<Candidate>,&'static str>{
 }
 
 impl Launcher {
+    /// Only built-in player names are shared with the settings summary.
+    pub(crate) fn detected_names(&mut self, ctx: &egui::Context) -> Option<Vec<&'static str>> {
+        #[cfg(windows)]
+        if !cfg!(test) {
+            self.update(ctx);
+        }
+        #[cfg(not(windows))]
+        let _ = ctx;
+        if self.pending.is_some() && self.players.is_empty() {
+            return None;
+        }
+        Some(self.players.iter().map(|p| PLAYERS[p.index]).collect())
+    }
+
+    /// The picker shares the launcher cache. Refresh never inspects window titles.
+    pub(crate) fn refresh_players(&mut self,ctx:&egui::Context) {
+        #[cfg(windows)]
+        if !cfg!(test) && self.pending.is_none() {
+            self.scanned=None;
+            self.update(ctx);
+        }
+        #[cfg(not(windows))]
+        let _=ctx;
+    }
+
+    pub(crate) fn detecting(&self)->bool { self.pending.is_some() }
+
+    pub(crate) fn detected_rows(&self)->impl Iterator<Item=(usize,Option<egui::TextureId>)> + '_ {
+        self.players.iter().map(|p|(p.index,p.icon.as_ref().map(egui::TextureHandle::id)))
+    }
+
     #[cfg(windows)]
     pub(crate) fn take_open_failure(&mut self,current:&str)->bool {
         let Some((source,rx))=&self.opening else{return false;};
@@ -204,6 +208,10 @@ impl Launcher {
             let _ = tx.send(discover(&ctx));
             ctx.request_repaint();
         });
+    }
+
+    pub(crate) fn manual_override(&self,settings:&Settings,index:usize)->bool {
+        settings.music_apps.iter().any(|(path,_)|player_index(path)==Some(index))
     }
 
     fn detected(&self,path:&str)->bool {
@@ -245,7 +253,7 @@ impl Launcher {
         let center=crate::app::PW/2.0;
         let title=if total==0{crate::tr!("暂无音乐","No music playing")}else{crate::tr!("打开音乐应用","Open a music app")};
 
-        let accent=Color32::from_rgb(92,207,196);
+        let accent=theme::control_accent(true);
         let header_y=25.;
         {
             c.centered_text(22.,header_y,title,16.,W::Semibold,theme::WHITE,H::Left);
@@ -332,6 +340,15 @@ impl Launcher {
 impl Launcher {
     pub(crate) fn sample_registered(index:usize,target:&str) -> Self {
         Self{players:vec![Player{index,target:target.into(),icon:None}],..Default::default()}
+    }
+
+    pub(crate) fn sample_pending() -> Self {
+        Self{pending:Some(mpsc::channel().1),..Default::default()}
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn sample_installed(ctx:&egui::Context)->Self {
+        Self{players:discover(ctx),..Default::default()}
     }
 
     pub(crate) fn sample(count: usize) -> Self {
