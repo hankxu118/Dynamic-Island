@@ -1,9 +1,9 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
-//! Windows 外壳：无边框透明窗口 + 托盘 + 系统数据，界面全部交给 `daozai::app::App`。
+//! Windows 外壳：无边框透明窗口 + 托盘 + 系统数据，界面全部交给 `dynamic_island::app::App`。
 
-use daozai::app::{self, App, Cmd, Env, Options};
-use daozai::poll_clock::PollClock;
-use daozai::smtc;
+use dynamic_island::app::{self, App, Cmd, Env, Options};
+use dynamic_island::poll_clock::PollClock;
+use dynamic_island::smtc;
 use eframe::egui::{self, Color32, Pos2};
 use std::time::{Duration, Instant};
 
@@ -15,7 +15,7 @@ mod graphics;
 struct Shell {
     app: App,
     #[cfg(windows)]
-    cursor_wake: Option<daozai::follow_display::CursorWake>,
+    cursor_wake: Option<dynamic_island::follow_display::CursorWake>,
     t0: Instant,
     interaction_interval: Duration,
     #[cfg(windows)]
@@ -31,8 +31,7 @@ struct Shell {
     media: smtc::Shared,
     seek_rx: Option<(&'static str, smtc::NowPlaying, std::sync::mpsc::Receiver<bool>)>,
     media_control: Option<smtc::ControlWorker>,
-    music_volume_rx: Option<(String, std::sync::mpsc::Receiver<bool>)>,
-    _resource_monitor: Option<daozai::resources::Monitor>,
+    _resource_monitor: Option<dynamic_island::resources::Monitor>,
     resource_at: PollClock,
     guard_notified: bool,
     #[cfg(windows)]
@@ -43,33 +42,33 @@ struct Shell {
     placement_at: PollClock,
     placement_scale: f32,
     #[cfg(windows)]
-    placed_bounds: Option<daozai::display_layout::Bounds>,
+    placed_bounds: Option<dynamic_island::display_layout::Bounds>,
     #[cfg(windows)]
     horizontal_width: f32,
-    placement_key: (String, i32, daozai::model::Dock, bool, (i32, i32)),
+    placement_key: (String, i32, dynamic_island::model::Dock, bool, (i32, i32)),
     #[cfg(windows)]
-    taskbar_watch: Option<daozai::taskbar_lane::Watch>,
+    taskbar_watch: Option<dynamic_island::taskbar_lane::Watch>,
     #[cfg(windows)]
     placed_lane: Option<(i32, f32)>,
     #[cfg(windows)]
     placed_float: Option<(i32,i32)>,
     #[cfg(windows)]
-    placed_canvas: Option<daozai::display_layout::Canvas>,
+    placed_canvas: Option<dynamic_island::display_layout::Canvas>,
     #[cfg(windows)]
     oled_shift: (i32, i32),
     win_x: f32,
     #[cfg(windows)]
     hidden: bool,
     #[cfg(windows)]
-    native: Option<daozai::native::Window>,
+    native: Option<dynamic_island::native::Window>,
     #[cfg(windows)]
-    autostart: (daozai::model::AutostartState, PollClock),
+    autostart: (dynamic_island::model::AutostartState, PollClock),
     #[cfg(windows)]
-    activation: Option<daozai::tray::Activation>,
+    activation: Option<dynamic_island::tray::Activation>,
 }
 impl Shell {
     #[cfg(windows)]
-    fn sync_capture_exclusion(app: &mut App, window: Option<&mut daozai::native::Window>) -> bool {
+    fn sync_capture_exclusion(app: &mut App, window: Option<&mut dynamic_island::native::Window>) -> bool {
         let was_enabled = app.settings.exclude_from_capture;
         let requested = app.capture_exclusion_request.take();
         let desired = requested.unwrap_or(was_enabled);
@@ -81,7 +80,7 @@ impl Shell {
                 })
             }),
             None => desired.then(|| {
-                daozai::tr!(
+                dynamic_island::tr!(
                     "当前窗口无法应用截图和录屏隐藏。",
                     "This window could not be excluded from screenshots and recordings."
                 )
@@ -96,9 +95,9 @@ impl Shell {
         let failed = error.is_some();
         if failed {
             if was_enabled && !app.settings_open {
-                app.say(daozai::tr!(
+                app.say(dynamic_island::tr!(
                     "截图和录屏隐藏未生效",
-                    "Could not exclude Daozai from screen capture"
+                    "Could not exclude Dynamic Island from screen capture"
                 ));
             }
             app.capture_exclusion_error = error;
@@ -118,7 +117,7 @@ impl Shell {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         diagnostics::graphics(cc);
         let running_compat = cc.wgpu_render_state.is_some();
-        daozai::renderer::set_compat_dx12(
+        dynamic_island::renderer::set_compat_dx12(
             cc.wgpu_render_state
                 .as_ref()
                 .is_some_and(|state| state.adapter.get_info().backend == eframe::wgpu::Backend::Dx12),
@@ -129,10 +128,10 @@ impl Shell {
         // 跟随鼠标时第一帧就按光标所在的屏幕定位，屏幕列表要在第一帧之前就绪。
         #[cfg(windows)]
         {
-            app.update_displays(daozai::display_layout::connected(), &cc.egui_ctx);
+            app.update_displays(dynamic_island::display_layout::connected(), &cc.egui_ctx);
         }
         diagnostics::startup("迁移配置");
-        let file = daozai::model::config_dir().join("settings.txt");
+        let file = dynamic_island::model::config_dir().join("settings.txt");
         if !std::fs::read_to_string(file)
             .is_ok_and(|s| s.lines().any(|line| line.starts_with("island_player=")))
         {
@@ -148,7 +147,7 @@ impl Shell {
         eframe::set_root_viewport_scale(app.settings.island_scale());
         #[cfg(windows)]
         let native = {
-            let mut window = daozai::native::Window::new(cc);
+            let mut window = dynamic_island::native::Window::new(cc);
             if app.settings.exclude_from_capture {
                 app.capture_exclusion_request = Some(true);
             }
@@ -160,7 +159,7 @@ impl Shell {
             #[cfg(windows)]
             cursor_wake: None,
             t0: Instant::now(),
-            interaction_interval: daozai::display_layout::DEFAULT_INTERACTION_INTERVAL,
+            interaction_interval: dynamic_island::display_layout::DEFAULT_INTERACTION_INTERVAL,
             #[cfg(windows)]
             frame_at: Instant::now(),
             #[cfg(windows)]
@@ -174,9 +173,8 @@ impl Shell {
             media,
             seek_rx: None,
             media_control: None,
-            music_volume_rx: None,
-            _resource_monitor: daozai::resources::Monitor::start(
-                daozai::model::config_dir().join("diagnostics"),
+            _resource_monitor: dynamic_island::resources::Monitor::start(
+                dynamic_island::model::config_dir().join("diagnostics"),
             ),
             resource_at: PollClock::default(),
             #[cfg(windows)]
@@ -191,7 +189,7 @@ impl Shell {
             placed_bounds: None,
             #[cfg(windows)]
             horizontal_width: app::WIN_W,
-            placement_key: (String::new(), 0, daozai::model::Dock::Top, true, (0, 0)),
+            placement_key: (String::new(), 0, dynamic_island::model::Dock::Top, true, (0, 0)),
             #[cfg(windows)]
             taskbar_watch: None,
             #[cfg(windows)]
@@ -208,16 +206,16 @@ impl Shell {
             #[cfg(windows)]
             native,
             #[cfg(windows)]
-            activation: daozai::tray::Activation::start(),
+            activation: dynamic_island::tray::Activation::start(),
             #[cfg(windows)]
             autostart: Default::default(),
         }
     }
     #[cfg(windows)]
     fn set_autostart(&mut self, on: bool) {
-        use daozai::model::AutostartState;
-        let result = daozai::tray::set_autostart(on);
-        let status = daozai::tray::autostart_status();
+        use dynamic_island::model::AutostartState;
+        let result = dynamic_island::tray::set_autostart(on);
+        let status = dynamic_island::tray::autostart_status();
         self.autostart = (status, PollClock::now());
         if let Err(error) = result {
             self.app.say(error);
@@ -226,16 +224,16 @@ impl Shell {
         let message = match (on, status) {
             (true, AutostartState::DisabledByWindows) => {
                 if open_path(std::path::Path::new("ms-settings:startupapps")).is_ok() {
-                    daozai::tr!("请在 Windows「启动应用」中启用{}", "Enable {} in Windows Startup apps";daozai::APP_NAME)
+                    dynamic_island::tr!("请在 Windows「启动应用」中启用{}", "Enable {} in Windows Startup apps";dynamic_island::APP_NAME)
                 } else {
-                    daozai::tr!("请在任务管理器的「启动应用」中启用{}", "Enable {} in Task Manager's Startup apps";daozai::APP_NAME)
+                    dynamic_island::tr!("请在任务管理器的「启动应用」中启用{}", "Enable {} in Task Manager's Startup apps";dynamic_island::APP_NAME)
                 }
             }
-            (true, AutostartState::On) => daozai::tr!("已设为开机启动", "Starts with Windows").to_owned(),
+            (true, AutostartState::On) => dynamic_island::tr!("已设为开机启动", "Starts with Windows").to_owned(),
             (false, AutostartState::Off) => {
-                daozai::tr!("已取消开机启动", "Launch at startup disabled").to_owned()
+                dynamic_island::tr!("已取消开机启动", "Launch at startup disabled").to_owned()
             }
-            _ => daozai::tr!("无法确认开机启动状态", "Could not verify startup status").to_owned(),
+            _ => dynamic_island::tr!("无法确认开机启动状态", "Could not verify startup status").to_owned(),
         };
         self.app.say(message);
     }
@@ -253,17 +251,6 @@ impl Shell {
     }
 
     fn env(&mut self, ctx: &egui::Context) -> Env {
-        if let Some((source, rx)) = &self.music_volume_rx {
-            if let Ok(success) = rx.try_recv() {
-                if !success && self.media.lock().is_ok_and(|media| media.source == *source) {
-                    self.app.say(daozai::tr!(
-                        "音乐应用音量暂不可调，请稍后重试",
-                        "Music app volume is unavailable. Try again shortly."
-                    ));
-                }
-                self.music_volume_rx = None;
-            }
-        }
         let clock = local_now();
         let ppp = ctx.pixels_per_point();
         let origin = ctx
@@ -278,12 +265,12 @@ impl Shell {
             .unwrap_or(origin);
         // 手指按在岛上时直接把它当作光标（触摸屏没有悬停）；松手后残留的光标位置不算悬停。
         let desktop_cursor = desktop_cursor();
-        let cursor = daozai::touch::cursor_point()
+        let cursor = dynamic_island::touch::cursor_point()
             .map(|(x, y)| Pos2::new(x, y))
             .or_else(|| {
                 desktop_cursor.map(|(x, y)| Pos2::new(x as f32 / ppp - origin.x, y as f32 / ppp - origin.y))
             })
-            .filter(|p| !daozai::touch::stale_point(p.x, p.y));
+            .filter(|p| !dynamic_island::touch::stale_point(p.x, p.y));
         #[cfg(windows)]
         let cursor = cursor.filter(|_| !self.native.as_ref().is_some_and(|w| w.holding_through_strip()));
         // 所在屏幕换算到窗口逻辑坐标，供通知详情等浮层避开屏幕边缘。
@@ -297,7 +284,7 @@ impl Shell {
         #[cfg(not(windows))]
         let screen = None;
         #[cfg(windows)]
-        let screen_locked = daozai::system::screen_locked();
+        let screen_locked = dynamic_island::system::screen_locked();
         #[cfg(not(windows))]
         let screen_locked = false;
         Env {
@@ -387,15 +374,15 @@ impl eframe::App for Shell {
         }
         // 触摸手势在触摸层里识别，这里只取走结果，下一帧按原有路径执行。
         // 原生窗口子类直接从 WM_TOUCH / 触摸提升鼠标消息识别轻点，作为全屏隐藏等状态的可靠兜底路径。
-        if let Some(gestures) = daozai::touch::observe_events(&input.events) {
+        if let Some(gestures) = dynamic_island::touch::observe_events(&input.events) {
             self.app.touch_hold();
             for gesture in gestures {
                 self.app.touch_gesture(gesture);
             }
         }
-        if daozai::touch::take_native_tap() {
+        if dynamic_island::touch::take_native_tap() {
             self.app.touch_hold();
-            self.app.touch_gesture(daozai::touch::Gesture::NativeTap);
+            self.app.touch_gesture(dynamic_island::touch::Gesture::NativeTap);
         }
         input.predicted_dt = self.interaction_interval.as_secs_f32();
         if self.native.is_none() {
@@ -417,7 +404,7 @@ impl eframe::App for Shell {
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let update_start = Instant::now();
-        daozai::resources::FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        dynamic_island::resources::FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let frame_start = Instant::now();
         let mut marks: Vec<(&str, Duration)> = Vec::with_capacity(10);
         macro_rules! mark {
@@ -434,9 +421,9 @@ impl eframe::App for Shell {
                     textures.allocated().map(|(_, info)| info.bytes_used()).sum(),
                 )
             };
-            daozai::resources::TEXTURES.store(count, std::sync::atomic::Ordering::Relaxed);
-            daozai::resources::TEXTURE_BYTES.store(bytes, std::sync::atomic::Ordering::Relaxed);
-            daozai::resources::GALLEYS.store(
+            dynamic_island::resources::TEXTURES.store(count, std::sync::atomic::Ordering::Relaxed);
+            dynamic_island::resources::TEXTURE_BYTES.store(bytes, std::sync::atomic::Ordering::Relaxed);
+            dynamic_island::resources::GALLEYS.store(
                 ctx.fonts(|fonts| fonts.num_galleys_in_cache()),
                 std::sync::atomic::Ordering::Relaxed,
             );
@@ -450,7 +437,7 @@ impl eframe::App for Shell {
                     report.allocations.len(),
                     report.blocks.len(),
                 ];
-                for (slot, value) in daozai::resources::GPU_ALLOCATOR.iter().zip(values) {
+                for (slot, value) in dynamic_island::resources::GPU_ALLOCATOR.iter().zip(values) {
                     slot.store(value, std::sync::atomic::Ordering::Relaxed);
                 }
             }
@@ -459,14 +446,14 @@ impl eframe::App for Shell {
                 .wgpu_render_state()
                 .and_then(|state| dxgi_memory_usage(&state.adapter))
             {
-                for (slot, value) in daozai::resources::GPU_SEGMENTS.iter().zip(usage) {
+                for (slot, value) in dynamic_island::resources::GPU_SEGMENTS.iter().zip(usage) {
                     slot.store(value, std::sync::atomic::Ordering::Relaxed);
                 }
             }
             self.resource_at = PollClock::now();
         }
         let music_on = self.app.settings.player.enabled;
-        let guarded = daozai::resources::GUARD.tripped();
+        let guarded = dynamic_island::resources::GUARD.tripped();
         #[cfg(windows)]
         if let Some(state) = _frame.wgpu_render_state() {
             if let Some(reason) = self
@@ -481,7 +468,7 @@ impl eframe::App for Shell {
             // 资源保护熔断：停止音乐会话轮询（含封面、网易云日志）与歌词查询，保住用户电脑，重启后恢复。
             self.guard_notified = true;
             self.app.opts.fetch_lyrics = false;
-            self.app.say(daozai::tr!(
+            self.app.say(dynamic_island::tr!(
                 "资源占用异常，已暂停读取音乐和歌词，重启后恢复。",
                 "Music paused due to high resource usage. Restart to resume."
             ));
@@ -492,7 +479,6 @@ impl eframe::App for Shell {
             .store(music_on && !guarded, std::sync::atomic::Ordering::Release);
         if !music_on {
             self.seek_rx = None;
-            self.music_volume_rx = None;
             self.media_fast_until = None;
         }
         if self.media_fast_until.is_some_and(|until| Instant::now() >= until) {
@@ -525,7 +511,7 @@ impl eframe::App for Shell {
         let display_changed = self.native.as_ref().is_some_and(|w| w.take_display_change());
         #[cfg(windows)]
         if display_changed {
-            daozai::display_layout::invalidate_refresh_rates();
+            dynamic_island::display_layout::invalidate_refresh_rates();
             self.placement_at = PollClock::default();
         }
         #[cfg(windows)]
@@ -534,7 +520,7 @@ impl eframe::App for Shell {
             if follow != self.cursor_wake.is_some() {
                 self.cursor_wake = follow.then(|| {
                     let ctx = ctx.clone();
-                    daozai::follow_display::CursorWake::start(move || ctx.request_repaint())
+                    dynamic_island::follow_display::CursorWake::start(move || ctx.request_repaint())
                 });
             }
             // 光标所在的屏幕，在定位窗口之前告知，刚启动时窗口直接放到这块屏幕。
@@ -564,11 +550,11 @@ impl eframe::App for Shell {
         #[cfg(windows)]
         if refresh || self.placement_key.0 != placement_key.0 {
             self.placement_at = PollClock::now();
-            self.app.update_displays(daozai::display_layout::connected(), ctx);
+            self.app.update_displays(dynamic_island::display_layout::connected(), ctx);
         }
         #[cfg(windows)]
         let display =
-            daozai::display_layout::selected(&self.app.displays, self.app.island_display_id()).cloned();
+            dynamic_island::display_layout::selected(&self.app.displays, self.app.island_display_id()).cloned();
         #[cfg(windows)]
         let display = display.as_ref();
         #[cfg(windows)]
@@ -579,7 +565,7 @@ impl eframe::App for Shell {
             if wanted != self.taskbar_watch.is_some() {
                 let ctx = ctx.clone();
                 self.taskbar_watch = wanted.then(|| {
-                    daozai::taskbar_lane::Watch::start(move || ctx.request_repaint_of(egui::ViewportId::ROOT))
+                    dynamic_island::taskbar_lane::Watch::start(move || ctx.request_repaint_of(egui::ViewportId::ROOT))
                 });
             }
             // 自动隐藏的任务栏没有固定空位，先按底部停靠处理。
@@ -612,7 +598,7 @@ impl eframe::App for Shell {
         #[cfg(windows)]
         {
             eframe::set_root_viewport_scale(island_scale);
-            let period = display.map_or(daozai::display_layout::DEFAULT_INTERACTION_INTERVAL, |d| {
+            let period = display.map_or(dynamic_island::display_layout::DEFAULT_INTERACTION_INTERVAL, |d| {
                 d.interaction_interval()
             });
             let capture_start = _frame.interactive_frame_start;
@@ -652,7 +638,7 @@ impl eframe::App for Shell {
             }
         });
         #[cfg(windows)]
-        if self.app.settings.dock == daozai::model::Dock::Bottom
+        if self.app.settings.dock == dynamic_island::model::Dock::Bottom
             && display.is_some_and(|d| d.auto_bottom != 0)
             && !self.hidden
         {
@@ -734,11 +720,11 @@ impl eframe::App for Shell {
         let game_guard;
         #[cfg(windows)]
         {
-            let island = daozai::display_layout::selected(&self.app.displays, self.app.island_display_id())
+            let island = dynamic_island::display_layout::selected(&self.app.displays, self.app.island_display_id())
                 .map(|d| d.bounds);
             let detect_games = self.app.settings.fullscreen_game_guard;
             let activity = if self.app.settings.hide_fullscreen || detect_games {
-                daozai::system::fullscreen(foreground_changed, detect_games)
+                dynamic_island::system::fullscreen(foreground_changed, detect_games)
             } else {
                 None
             };
@@ -836,7 +822,7 @@ impl eframe::App for Shell {
         let interactive_transition = !hidden_now && (out.interactive_transition || page_animating);
         #[cfg(windows)]
         let active_playback = !hidden_now && out.expanded && out.animating
-            && out.repaint_after < daozai::layered::AMBIENT_READBACK;
+            && out.repaint_after < dynamic_island::layered::AMBIENT_READBACK;
         #[cfg(windows)]
         let visual_interval = if page_animating || !out.animating {
             self.interaction_interval
@@ -856,9 +842,9 @@ impl eframe::App for Shell {
             let shift = if !self.app.settings.oled_shift || lane.is_some() || floating.is_some() {
                 (0, 0)
             } else if !hidden_now && !hovering && self.app.oled_shift_idle(ctx) {
-                ctx.request_repaint_after(daozai::oled_shift::until_next_step(self.t0.elapsed()));
-                let target = daozai::oled_shift::shift(true, self.app.settings.dock, self.t0.elapsed());
-                daozai::oled_shift::toward(self.oled_shift, target)
+                ctx.request_repaint_after(dynamic_island::oled_shift::until_next_step(self.t0.elapsed()));
+                let target = dynamic_island::oled_shift::shift(true, self.app.settings.dock, self.t0.elapsed());
+                dynamic_island::oled_shift::toward(self.oled_shift, target)
             } else {
                 self.oled_shift
             };
@@ -868,7 +854,7 @@ impl eframe::App for Shell {
             if shift != self.oled_shift {
                 self.oled_shift = shift;
                 let display =
-                    daozai::display_layout::selected(&self.app.displays, self.app.island_display_id());
+                    dynamic_island::display_layout::selected(&self.app.displays, self.app.island_display_id());
                 if display.is_some_and(|d| {
                     self.native.as_mut().is_some_and(|w| {
                         w.place_on_display(
@@ -952,7 +938,7 @@ impl eframe::App for Shell {
                                 || !interactive_transition && !active_playback,
                         )
                     } else {
-                        daozai::layered::readback_delay(self.readback_at, now, interactive, out.repaint_after)
+                        dynamic_island::layered::readback_delay(self.readback_at, now, interactive, out.repaint_after)
                     };
                     match wait {
                         None => {
@@ -969,7 +955,7 @@ impl eframe::App for Shell {
                                     let painted = ctx.paint_bounds().union(out.hit)
                                         .union(out.resident_hit.unwrap_or(egui::Rect::NOTHING));
                                     self.layered_capture_bounds = self.layered_capture_bounds.union(painted);
-                                    daozai::layered::readback_region(
+                                    dynamic_island::layered::readback_region(
                                         surface, self.layered_capture_bounds, ctx.pixels_per_point(),
                                     )
                                 }).map(egui::UserData::new).unwrap_or_default()
@@ -982,7 +968,7 @@ impl eframe::App for Shell {
                                             .layered_capture_bounds
                                             .union(ctx.paint_bounds())
                                             .union(out.region);
-                                        daozai::layered::readback_region(
+                                        dynamic_island::layered::readback_region(
                                             surface,
                                             self.layered_capture_bounds,
                                             ctx.pixels_per_point(),
@@ -1092,13 +1078,13 @@ impl eframe::App for Shell {
             if let Some(slot) = self.app.taskbar_slot().filter(|_| !hidden_now) {
                 native.keep_above_taskbar(slot.window);
             }
-            if !hidden_now && floating.is_none() && self.app.settings.dock == daozai::model::Dock::Top {
+            if !hidden_now && floating.is_none() && self.app.settings.dock == dynamic_island::model::Dock::Top {
                 if refresh || foreground_changed {
                     native.yield_to_meeting_bar();
                 }
                 let on_top = self.app.settings.avoid_top_bar && self.app.settings.top_bar_on_top;
                 if let Some(display) =
-                    daozai::display_layout::selected(&self.app.displays, self.app.island_display_id())
+                    dynamic_island::display_layout::selected(&self.app.displays, self.app.island_display_id())
                         .filter(|_| on_top)
                 {
                     let notice = None;
@@ -1119,22 +1105,22 @@ impl eframe::App for Shell {
                     self.media_enabled.set_interval(smtc::POLL_FAST);
                     let source = &env.media.source;
                     let message = if source.eq_ignore_ascii_case("cloudmusic.exe") {
-                        daozai::tr!(
+                        dynamic_island::tr!(
                             "网易云未确认跳转，请打开主窗口后重试",
                             "Seek unconfirmed. Open NetEase Cloud Music and retry."
                         )
                     } else if source.eq_ignore_ascii_case("bodian_pc.exe") {
-                        daozai::tr!(
+                        dynamic_island::tr!(
                             "波点音乐暂未适配进度跳转，请在客户端调整",
                             "Seek in the BoDian Music app"
                         )
                     } else if source.eq_ignore_ascii_case("kwmusic.exe") {
-                        daozai::tr!(
+                        dynamic_island::tr!(
                             "酷我音乐暂未适配进度跳转，请在客户端调整",
                             "Seek in the Kuwo Music app"
                         )
                     } else {
-                        daozai::tr!(
+                        dynamic_island::tr!(
                             "播放器未完成跳转，请打开客户端后重试",
                             "Could not seek. Open your music app and try again."
                         )
@@ -1148,14 +1134,17 @@ impl eframe::App for Shell {
                         .ok_or(())
                         .and_then(|worker| worker.submit_for_media(t, &env.media, self.media.clone()))
                     {
+                        Ok(Some(rx)) if matches!(t, smtc::Transport::PlaybackMode(_)) => self.app.mode_reply(Some(rx)),
                         Ok(Some(rx)) => self.seek_rx = Some((message, env.media.clone(), rx)),
                         Ok(None) => {}
                         Err(()) => {
-                            let busy = daozai::tr!(
+                            let busy = dynamic_island::tr!(
                                 "播放器正在响应，请稍后重试",
                                 "The music app is busy. Try again shortly."
                             );
-                            if matches!(t,smtc::Transport::Seek(_)) {
+                            if matches!(t, smtc::Transport::PlaybackMode(_)) {
+                                self.app.mode_reply(None);
+                            } else if matches!(t,smtc::Transport::Seek(_)) {
                                 self.seek_rx = None;
                                 self.app.seek_failed(busy);
                             } else {
@@ -1163,6 +1152,12 @@ impl eframe::App for Shell {
                             }
                         }
                     }
+                }
+                #[cfg(windows)]
+                Cmd::PlayFromQueue(item) => {
+                    self.media_fast_until = Some(Instant::now() + Duration::from_secs(5));
+                    self.media_enabled.set_interval(smtc::POLL_FAST);
+                    self.app.queue_reply(smtc::play_queue::submit(ctx, item, self.media.clone()));
                 }
                 Cmd::OpenMusicPlayer(source) =>
                 {
@@ -1177,22 +1172,13 @@ impl eframe::App for Shell {
                     if self.media_control.is_none() {
                         self.media_control = smtc::ControlWorker::start(ctx.clone());
                     }
-                    match self
-                        .media_control
-                        .as_ref()
-                        .ok_or(())
-                        .and_then(|worker| worker.submit(command, source.clone()))
-                    {
-                        Ok(Some(rx)) => self.music_volume_rx = Some((source, rx)),
-                        _ => self.app.say(daozai::tr!(
-                            "音乐应用音量暂不可调，请稍后重试",
-                            "Music app volume is unavailable. Try again shortly."
-                        )),
-                    }
+                    let reply = self.media_control.as_ref()
+                        .and_then(|worker| worker.submit(command, source.clone()).ok().flatten());
+                    self.app.volume_reply(source, command, reply);
                 }
                 Cmd::RestartApp => {
                     if !self.restart_app() {
-                        self.app.say(daozai::tr!("无法重新启动{}，请退出后手动打开", "Could not restart {}. Quit and reopen it.";daozai::APP_NAME));
+                        self.app.say(dynamic_island::tr!("无法重新启动{}，请退出后手动打开", "Could not restart {}. Quit and reopen it.";dynamic_island::APP_NAME));
                     }
                 }
                 Cmd::Open(p) => {
@@ -1222,7 +1208,7 @@ impl eframe::App for Shell {
         let autostart = {
             if self.app.settings_open {
                 if self.autostart.1.ready(Duration::from_secs(1)) {
-                    self.autostart = (daozai::tray::autostart_status(), PollClock::now());
+                    self.autostart = (dynamic_island::tray::autostart_status(), PollClock::now());
                 }
                 ctx.request_repaint_after(Duration::from_secs(1));
             } else {
@@ -1231,7 +1217,7 @@ impl eframe::App for Shell {
             self.autostart.0
         };
         #[cfg(not(windows))]
-        let autostart = daozai::model::AutostartState::Off;
+        let autostart = dynamic_island::model::AutostartState::Off;
         let settings_start = Instant::now();
         let was_free = self.app.floating();
         self.app.settings_ui(ctx, autostart);
@@ -1239,7 +1225,7 @@ impl eframe::App for Shell {
             self.app.settings.save();
         }
         #[cfg(windows)]
-        daozai::native::set_mouse_passthrough_key(self.app.active_mouse_passthrough_key());
+        dynamic_island::native::set_mouse_passthrough_key(self.app.active_mouse_passthrough_key());
         let settings_cost = settings_start.elapsed();
         #[cfg(windows)]
         if Self::sync_capture_exclusion(&mut self.app, self.native.as_mut()) {
@@ -1281,12 +1267,12 @@ impl eframe::App for Shell {
                 .unwrap_or_default();
             #[cfg(not(windows))]
             let window_details = "";
-            daozai::resources::append_log(&daozai::model::config_dir().join("diagnostics"),"frames",
+            dynamic_island::resources::append_log(&dynamic_island::model::config_dir().join("diagnostics"),"frames",
                 &format!("帧 {:.0} ms｜页面 {}｜展开 {}｜前置 {:.0}｜岛体 {:.0}｜窗口 {:.0}｜设置 {:.0}｜time_ms={timestamp} pid={pid} compat={}{window_details}",
                     elapsed.as_secs_f64()*1000.0,page,open,pre_cost.as_secs_f64()*1000.0,draw_cost.as_secs_f64()*1000.0,
                     native_cost.as_secs_f64()*1000.0,settings_cost.as_secs_f64()*1000.0,self.app.render_compat_running));
         }
-        // 设了 DAOZAI_FRAME_TRACE 时逐帧记下动画帧：上一帧逻辑和逻辑之外（绘制、读回、提交、等待）各占多少。
+        // 设了 DYNAMIC_ISLAND_FRAME_TRACE 时逐帧记下动画帧：上一帧逻辑和逻辑之外（绘制、读回、提交、等待）各占多少。
         thread_local! {
             static PREVIOUS_FRAME:std::cell::Cell<Option<(Instant,Duration,Instant)>>=const{std::cell::Cell::new(None)};
             static PREVIOUS_PARTS:std::cell::Cell<[Duration;4]>=const{std::cell::Cell::new([Duration::ZERO;4])};
@@ -1299,12 +1285,12 @@ impl eframe::App for Shell {
         ]);
         // 动画帧会请求很快的下一帧；闲置和定时刷新不计。
         let animating = out.repaint_after <= Duration::from_millis(34)
-            || ctx.requested_repaint_last_pass() && std::env::var_os("DAOZAI_FRAME_TRACE").is_some();
+            || ctx.requested_repaint_last_pass() && std::env::var_os("DYNAMIC_ISLAND_FRAME_TRACE").is_some();
         if let Some((start, logic, previous_update)) = PREVIOUS_FRAME.get().filter(|_| animating) {
             let interval = frame_start.duration_since(start);
-            if std::env::var_os("DAOZAI_FRAME_TRACE").is_some() {
+            if std::env::var_os("DYNAMIC_ISLAND_FRAME_TRACE").is_some() {
                 let (page, open) = self.app.debug_state();
-                daozai::resources::append_log(&daozai::model::config_dir().join("diagnostics"),"frames",
+                dynamic_island::resources::append_log(&dynamic_island::model::config_dir().join("diagnostics"),"frames",
                     &format!("间隔 {:.0} ms｜页面 {}｜展开 {}｜上帧逻辑 {:.1}（前置 {:.1}、设置窗口 {:.1}、其余 {:.1}、其他处理 {:.1}）｜逻辑之外 {:.1}｜本帧岛体 {:.1}｜窗口 {:.1}｜本帧前置：{}｜过渡 {} 交互起点 {} 兼容 {}｜读回 {}×{}｜分层呈现 {} {:.2} ms｜屏幕目标 {:.2} ms｜更新间隔 {:.2} ms｜设置 {}",
                         interval.as_secs_f64()*1000.0,page,open,logic.as_secs_f64()*1000.0,
                         parts[0].as_secs_f64()*1000.0,parts[1].as_secs_f64()*1000.0,parts[2].as_secs_f64()*1000.0,parts[3].as_secs_f64()*1000.0,
@@ -1543,12 +1529,12 @@ fn open_path_result(
         return match result {
             Ok(()) => Ok(()),
             Err(error) if error.code() == windows::core::HRESULT::from_win32(ERROR_CANCELLED.0) => Ok(()),
-            Err(_) if desktop && !p.is_file() => Err(daozai::tr!(
+            Err(_) if desktop && !p.is_file() => Err(dynamic_island::tr!(
                 "找不到播放器，请在音乐设置中重新添加",
                 "Player not found. Add it again in Music settings."
             )
             .into()),
-            Err(_) => Err(daozai::tr!(
+            Err(_) => Err(dynamic_island::tr!(
                 "播放器启动失败，请先尝试直接打开",
                 "Could not start the player. Try opening it directly."
             )
@@ -1566,7 +1552,7 @@ fn open_path_result(
     match result {
         Err(error) if error.code() == windows::core::HRESULT::from_win32(ERROR_CANCELLED.0) => Ok(()),
         other => other.map_err(|_| {
-            daozai::tr!(
+            dynamic_island::tr!(
                 "无法打开，请检查文件位置和默认应用",
                 "Could not open. Check the file location and default apps."
             )
@@ -1611,7 +1597,7 @@ mod open_path_tests {
 
     #[test]
     fn unassociated_files_offer_open_with_and_cancellation_is_normal() {
-        let path = std::env::temp_dir().join(format!("岛仔 无关联-{}.daozai-open-test", std::process::id()));
+        let path = std::env::temp_dir().join(format!("灵动岛 无关联-{}.dynamic-island-open-test", std::process::id()));
         std::fs::write(&path, b"fixture").unwrap();
         for cancel in [false, true] {
             let mut chosen = false;
@@ -1634,7 +1620,7 @@ mod open_path_tests {
 
     #[test]
     fn default_apps_urls_and_other_errors_never_open_the_file_picker() {
-        let file = std::env::temp_dir().join(format!("daozai-open-errors-{}", std::process::id()));
+        let file = std::env::temp_dir().join(format!("dynamic-island-open-errors-{}", std::process::id()));
         std::fs::write(&file, b"fixture").unwrap();
         for result in [
             Ok(()),
@@ -1659,16 +1645,16 @@ mod open_path_tests {
             ("https://example.com", Ok(()), true),
             ("https://example.com", Err(error(ERROR_NO_ASSOCIATION)), false),
             (
-                "missing.daozai-open-test",
+                "missing.dynamic-island-open-test",
                 Err(error(ERROR_NO_ASSOCIATION)),
                 false,
             ),
             (
-                "missing.daozai-open-test",
+                "missing.dynamic-island-open-test",
                 Err(error(ERROR_FILE_NOT_FOUND)),
                 false,
             ),
-            ("blocked.daozai-open-test", Err(error(ERROR_ACCESS_DENIED)), false),
+            ("blocked.dynamic-island-open-test", Err(error(ERROR_ACCESS_DENIED)), false),
         ] {
             let actual = open_path_result(std::path::Path::new(path), result, || {
                 panic!("非文件关联问题不能弹出打开方式")
@@ -1707,9 +1693,9 @@ fn main() -> std::process::ExitCode {
     if !valid_startup_args(std::env::args_os().skip(1)) {
         return std::process::ExitCode::FAILURE;
     }
-    daozai::locale::set(daozai::model::Settings::load().language);
+    dynamic_island::locale::set(dynamic_island::model::Settings::load().language);
     diagnostics::install();
-    // 收集诊断：在单实例检查、创建窗口和初始化显卡之前处理，岛仔启动即崩溃、卡死时也能用。
+    // 收集诊断：在单实例检查、创建窗口和初始化显卡之前处理，灵动岛启动即崩溃、卡死时也能用。
     let result = run();
     #[cfg(windows)]
     display_recovery::disarm();
@@ -1717,7 +1703,7 @@ fn main() -> std::process::ExitCode {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
             diagnostics::report(
-                &daozai::tr!("{}启动或运行失败。", "{} could not start or encountered an error.";daozai::APP_NAME),
+                &dynamic_island::tr!("{}启动或运行失败。", "{} could not start or encountered an error.";dynamic_island::APP_NAME),
                 &error.to_string(),
             );
             std::process::ExitCode::FAILURE
@@ -1725,7 +1711,7 @@ fn main() -> std::process::ExitCode {
     }
 }
 
-// 性能复测使用独立数据目录，避开日常岛仔的托盘和安装信息。
+// 性能复测使用独立数据目录，避开日常灵动岛的托盘和安装信息。
 /// 本进程在 DX12 适配器上的显存（本地段）与共享内存（非本地段）占用，由系统按进程统计，含驱动内部分配。
 #[cfg(windows)]
 fn dxgi_memory_usage(adapter: &eframe::wgpu::Adapter) -> Option<[usize; 2]> {
@@ -1765,7 +1751,7 @@ struct RendererWatch {
 impl RendererWatch {
     fn new() -> Self {
         Self {
-            startup_monitor: graphics::island_monitor(&daozai::model::Settings::load().display_id),
+            startup_monitor: graphics::island_monitor(&dynamic_island::model::Settings::load().display_id),
             ..Self::default()
         }
     }
@@ -1794,14 +1780,14 @@ impl RendererWatch {
         guarded: bool,
         display_id: &str,
     ) -> Option<String> {
-        if self.done || !daozai::renderer::compat_dx12() {
+        if self.done || !dynamic_island::renderer::compat_dx12() {
             return None;
         }
         // 资源保护已熔断且内存严重超标：DX12 在这台电脑上内存失控（#351），下次启动时回退。
         if guarded {
-            let private = daozai::resources::snapshot().map_or(0, |value| value.private_bytes);
+            let private = dynamic_island::resources::snapshot().map_or(0, |value| value.private_bytes);
             if private >= 1536 * 1024 * 1024
-                && daozai::renderer::request_backend_fallback(&format!(
+                && dynamic_island::renderer::request_backend_fallback(&format!(
                     "{:.1}GB",
                     private as f64 / (1u64 << 30) as f64
                 ))
@@ -1818,7 +1804,7 @@ impl RendererWatch {
         }
         self.checked = PollClock::now();
         // 跟随鼠标时岛体经常换屏，不为某一块屏幕重启换显卡，沿用启动时按光标所在屏幕选的显卡。
-        if display_id == daozai::follow_display::FOLLOW_CURSOR {
+        if display_id == dynamic_island::follow_display::FOLLOW_CURSOR {
             self.mismatch = None;
             return None;
         }
@@ -1868,12 +1854,12 @@ fn run() -> eframe::Result<()> {
     diagnostics::wait_for_previous_instance();
     // 单实例（与原版同名互斥体）
     #[cfg(windows)]
-    if !daozai::tray::single_instance() {
+    if !dynamic_island::tray::single_instance() {
         // A manual launch can beat recovery. It must keep its own focus.
         if std::env::args_os().any(|arg| arg == "--restart-after") {
             return Ok(());
         }
-        if !daozai::tray::activate_existing() {
+        if !dynamic_island::tray::activate_existing() {
             diagnostics::report("程序已在运行，但暂时无法打开窗口。\n请稍后重试；若仍无法打开，请在任务管理器的“详细信息”中结束应用进程 后重试。", "已有实例可能正在启动或已无响应。请稍后重试；若仍无法打开，请在任务管理器的“详细信息”中结束应用进程，再重新启动。");
         }
         return Ok(());
@@ -1881,8 +1867,8 @@ fn run() -> eframe::Result<()> {
 
     diagnostics::startup("初始化图形窗口");
     let viewport = egui::ViewportBuilder::default()
-        .with_title(daozai::APP_NAME)
-        .with_icon(daozai::theme::app_icon())
+        .with_title(dynamic_island::APP_NAME)
+        .with_icon(dynamic_island::theme::app_icon())
         .with_inner_size([app::WIN_W, app::WIN_H])
         .with_decorations(false)
         .with_transparent(true)
@@ -1898,7 +1884,7 @@ fn run() -> eframe::Result<()> {
     };
     graphics::run(opts, |opts| {
         let result = eframe::run_native(
-            daozai::APP_NAME,
+            dynamic_island::APP_NAME,
             opts,
             Box::new(|cc| Ok(Box::new(Shell::new(cc)))),
         );

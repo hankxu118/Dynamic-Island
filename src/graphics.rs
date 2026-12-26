@@ -16,7 +16,7 @@ fn compatible(mut options:eframe::NativeOptions,backends:eframe::wgpu::Backends)
 
     if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup)=&mut options.wgpu_options.wgpu_setup {
         setup.instance_descriptor.backends=backends;
-        setup.power_preference=power_preference(std::env::var("DAOZAI_GPU").ok().as_deref());
+        setup.power_preference=power_preference(std::env::var("DYNAMIC_ISLAND_GPU").ok().as_deref());
         // DX12 在一块显卡上渲染、再交给另一块显卡驱动的屏幕显示时，部分驱动（AMD 核显 + 独显直连，#351）
         // 每次呈现都会泄漏几百 KB 进程内存。优先用驱动岛所在屏幕的显卡，避开跨显卡呈现。
         #[cfg(windows)]
@@ -25,7 +25,7 @@ fn compatible(mut options:eframe::NativeOptions,backends:eframe::wgpu::Backends)
             setup.native_adapter_selector=Some(std::sync::Arc::new(move|adapters,surface|select_display_adapter(adapters,surface,prefer_high)));
         }
         // 默认的 Performance 让 DX12 分配器按 256MB 显存块 + 64MB 上传块预留。核显没有独立显存，
-        // 这些都算进岛仔进程内存（实测 60MB → 530MB）。岛仔的纹理只有几 MB，按小块分配即可。
+        // 这些都算进灵动岛进程内存（实测 60MB → 530MB）。灵动岛的纹理只有几 MB，按小块分配即可。
         let base=setup.device_descriptor.clone();
         setup.device_descriptor=std::sync::Arc::new(move|adapter|small_memory_blocks(base(adapter)));
     }
@@ -56,7 +56,7 @@ fn select_display_adapter(adapters:&[eframe::wgpu::Adapter],surface:Option<&efra
     let usable:Vec<&eframe::wgpu::Adapter>=adapters.iter()
         .filter(|adapter|surface.is_none_or(|surface|adapter.is_surface_supported(surface)))
         .collect();
-    let island=island_monitor(&daozai::model::Settings::load().display_id);
+    let island=island_monitor(&dynamic_island::model::Settings::load().display_id);
     let fits:Vec<AdapterFit>=usable.iter().map(|adapter|{
         let kind=adapter.get_info().device_type;
         let monitors=adapter_monitors(adapter);
@@ -67,7 +67,7 @@ fn select_display_adapter(adapters:&[eframe::wgpu::Adapter],surface:Option<&efra
             discrete:kind==eframe::wgpu::DeviceType::DiscreteGpu,
         }
     }).collect();
-    let index=pick_adapter(&fits,prefer_high).ok_or_else(||"没有能显示到岛仔窗口的 DX12 显卡".to_string())?;
+    let index=pick_adapter(&fits,prefer_high).ok_or_else(||"没有能显示到灵动岛窗口的 DX12 显卡".to_string())?;
     Ok(usable[index].clone())
 }
 
@@ -75,11 +75,11 @@ fn select_display_adapter(adapters:&[eframe::wgpu::Adapter],surface:Option<&efra
 #[cfg(windows)]
 pub(crate) fn island_monitor(display_id:&str)->Option<isize> {
     use windows::Win32::{Foundation::POINT,Graphics::Gdi::{MonitorFromPoint,MONITOR_DEFAULTTOPRIMARY}};
-    let (x,y)=if display_id==daozai::follow_display::FOLLOW_CURSOR {
+    let (x,y)=if display_id==dynamic_island::follow_display::FOLLOW_CURSOR {
         crate::desktop_cursor().unwrap_or_default()
     } else {
-        let displays=daozai::display_layout::connected();
-        let b=daozai::display_layout::selected(&displays,display_id)?.bounds;
+        let displays=dynamic_island::display_layout::connected();
+        let b=dynamic_island::display_layout::selected(&displays,display_id)?.bounds;
         (b.left+(b.right-b.left)/2,b.top+(b.bottom-b.top)/2)
     };
     let monitor=unsafe{MonitorFromPoint(POINT{x,y},MONITOR_DEFAULTTOPRIMARY)};
@@ -97,12 +97,12 @@ pub(crate) fn adapter_monitors(adapter:&eframe::wgpu::Adapter)->Vec<isize> {
         .collect()
 }
 
-/// 排障用：`DAOZAI_GPU=high` 在双显卡电脑上改用独立显卡，其余情况沿用低功耗显卡。
+/// 排障用：`DYNAMIC_ISLAND_GPU=high` 在双显卡电脑上改用独立显卡，其余情况沿用低功耗显卡。
 fn power_preference(value:Option<&str>)->eframe::wgpu::PowerPreference {
     if value.is_some_and(|value|value.trim().eq_ignore_ascii_case("high")) {eframe::wgpu::PowerPreference::HighPerformance}
     else {eframe::wgpu::PowerPreference::LowPower}
 }
-/// 岛仔同时存在的纹理只有几十张。DX12 会按绑定上限预建整张描述符表：
+/// 灵动岛同时存在的纹理只有几十张。DX12 会按绑定上限预建整张描述符表：
 /// 默认 100 万项约 61MB，65536 项约 4MB，仍有上千倍余量。
 const MAX_BINDINGS:u32=65_536;
 fn small_memory_blocks(descriptor:eframe::wgpu::DeviceDescriptor<'static>)->eframe::wgpu::DeviceDescriptor<'static>{
@@ -116,7 +116,7 @@ fn launch_compatible(options:eframe::NativeOptions,launch:&mut impl FnMut(eframe
 
 
 
-    launch_compatible_with(daozai::renderer::compat_prefers_vulkan(),options,launch)
+    launch_compatible_with(dynamic_island::renderer::compat_prefers_vulkan(),options,launch)
 }
 
 /// `prefer_vulkan`：Direct3D 12 在这台电脑上内存失控过（见 `renderer::request_backend_fallback`），先用 Vulkan。
@@ -137,8 +137,8 @@ fn launch_compatible_with(prefer_vulkan:bool,options:eframe::NativeOptions,launc
 
 pub fn run(options:eframe::NativeOptions,launch:impl FnMut(eframe::NativeOptions)->eframe::Result<()>)->eframe::Result<()> {
     // 上次崩在显卡 OpenGL 驱动里时，崩溃处理留下的标记会在这里转成设置。
-    let _=daozai::renderer::apply_pending_fallback();
-    let renderer=std::env::var("DAOZAI_RENDERER").unwrap_or_default();
+    let _=dynamic_island::renderer::apply_pending_fallback();
+    let renderer=std::env::var("DYNAMIC_ISLAND_RENDERER").unwrap_or_default();
     run_with_renderer(&renderer,options,launch)
 }
 
@@ -153,16 +153,16 @@ fn run_with_renderer(renderer:&str,options:eframe::NativeOptions,mut launch:impl
         {
             return Err(eframe::Error::AppCreation("强制 Vulkan 渲染要求使用 Vulkan 设备".into()));
         }
-        daozai::renderer::set_compat_active(true);
+        dynamic_island::renderer::set_compat_active(true);
         return launch(compatible(options,eframe::wgpu::Backends::VULKAN)).map_err(|error|{
-            daozai::renderer::set_compat_active(false);
+            dynamic_island::renderer::set_compat_active(false);
             eframe::Error::AppCreation(format!("强制 Vulkan 渲染启动失败：{error}").into())
         });
     }
     let forced=renderer.eq_ignore_ascii_case("wgpu");
 
 
-    let compat_enabled = !forced && daozai::renderer::compat_requested();
+    let compat_enabled = !forced && dynamic_island::renderer::compat_requested();
     let compat_first=forced || compat_enabled;
 
     run_with(compat_first,options,launch)
@@ -178,12 +178,12 @@ fn run_with(compat_first:bool,options:eframe::NativeOptions,mut launch:impl FnMu
     if compat_first {
         // 兼容渲染是被要求的（设置、崩溃标记或环境变量），但这台电脑可能根本没有 DX12 / Vulkan 设备
         // （远程桌面、虚拟机、只有基本显示适配器、老显卡）。这时退回 OpenGL，不让用户每次都打不开。
-        daozai::renderer::set_compat_active(true);
+        dynamic_island::renderer::set_compat_active(true);
         let error=match launch_compatible(options.clone(),&mut launch) {
             Err(error @ eframe::Error::Wgpu(_))=>error,
             result=>return result,
         };
-        daozai::renderer::set_compat_active(false);
+        dynamic_island::renderer::set_compat_active(false);
         return launch(opengl(options)).map_err(|fallback|eframe::Error::AppCreation(format!(
             "兼容图形后端无法启动：{error}\nOpenGL 也无法启动：{fallback}\n请安装电脑厂商提供的显卡驱动后重试。"
         ).into()));
@@ -195,7 +195,7 @@ fn run_with(compat_first:bool,options:eframe::NativeOptions,mut launch:impl FnMu
         Err(error @ (eframe::Error::OpenGL(_)|eframe::Error::Glutin(_)|eframe::Error::NoGlutinConfigs(..)))=>error,
         Err(error)=>return Err(error),
     };
-    daozai::renderer::set_compat_active(true);
+    dynamic_island::renderer::set_compat_active(true);
     launch_compatible(fallback_options,&mut launch).map_err(|fallback|eframe::Error::AppCreation(format!(
         "OpenGL 初始化失败：{error}\n兼容图形后端也无法启动：{fallback}\n请安装电脑厂商提供的显卡驱动后重试。"
     ).into()))

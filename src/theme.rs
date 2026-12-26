@@ -2,7 +2,7 @@
 //!
 //! 字体：拉丁/数字用 Segoe UI（Windows 原生 UI 字体，与原版 DirectWrite 渲染同源），
 //! 中文回退到微软雅黑 UI，韩文回退到 Malgun Gothic。三档字重：常规 / 半粗 / 粗。
-//! 非 Windows（开发机、录屏）按 `DAOZAI_FONT_DIR` → 常见系统路径依次查找
+//! 非 Windows（开发机、录屏）按 `DYNAMIC_ISLAND_FONT_DIR` → 常见系统路径依次查找
 //! 度量兼容的 Selawik 与 Noto Sans SC。
 
 use eframe::egui::{self, Color32, FontData, FontDefinitions, FontFamily, FontId};
@@ -77,7 +77,7 @@ pub mod size {
 
 fn font_dirs() -> Vec<PathBuf> {
     let mut v = Vec::new();
-    if let Ok(d) = std::env::var("DAOZAI_FONT_DIR") {
+    if let Ok(d) = std::env::var("DYNAMIC_ISLAND_FONT_DIR") {
         v.push(PathBuf::from(d));
     }
     if let Ok(exe) = std::env::current_exe() {
@@ -204,7 +204,7 @@ fn build_fonts_in(dirs: &[PathBuf]) -> FontDefinitions {
             list.push(k);
         }
         // 字体替换后文件名可能没变，需核对实际字形。缺少粗体时复用已验证的常规字重。
-        if let Some(k) = add(&mut fonts, cjk[i], format!("cjk{i}"), "岛仔设置")
+        if let Some(k) = add(&mut fonts, cjk[i], format!("cjk{i}"), "灵动岛设置")
             .or_else(|| fonts.font_data.contains_key("cjk0").then(|| "cjk0".to_owned())) {
             list.push(k);
         }
@@ -223,7 +223,7 @@ fn build_fonts_in(dirs: &[PathBuf]) -> FontDefinitions {
     fonts
 }
 
-/// 各个原生窗口统一使用岛仔品牌图标，避免回落到框架默认图标。
+/// 各个原生窗口统一使用灵动岛品牌图标，避免回落到框架默认图标。
 pub fn app_icon()->std::sync::Arc<eframe::egui::IconData>{
     static ICON:std::sync::OnceLock<std::sync::Arc<eframe::egui::IconData>>=std::sync::OnceLock::new();
     ICON.get_or_init(||{
@@ -238,7 +238,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn chinese_fallback_skips_invalid_fonts_and_covers_all_weights() {
-        let dir = std::env::temp_dir().join(format!("daozai-cjk-{}-{}", std::process::id(),
+        let dir = std::env::temp_dir().join(format!("dynamic-island-cjk-{}-{}", std::process::id(),
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         std::fs::create_dir(&dir).unwrap();
         let system = std::path::PathBuf::from(std::env::var_os("WINDIR").unwrap()).join("Fonts");
@@ -252,7 +252,7 @@ mod tests {
         let _ = ctx.run(Default::default(), |ctx| {
             for weight in [super::W::Regular, super::W::Semibold, super::W::Bold] {
                 let font = super::font(14.0, weight);
-                for ch in "岛仔设置".chars() {
+                for ch in "灵动岛设置".chars() {
                     assert!(ctx.fonts(|fonts| fonts.has_glyph(&font, ch)), "{font:?} 缺少 {ch}");
                 }
             }
@@ -297,7 +297,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn mapped_fonts_prevent_in_place_writes_and_keep_shared_reads(){
-        let path=std::env::temp_dir().join(format!("daozai-font-map-{}-{}.bin",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let path=std::env::temp_dir().join(format!("dynamic-island-font-map-{}-{}.bin",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         std::fs::write(&path,b"readonly font fixture").unwrap();
         let mapped=super::MappedFont::open(&path).unwrap();
         assert_eq!(&mapped.bytes[..],b"readonly font fixture");

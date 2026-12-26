@@ -67,7 +67,7 @@ pub fn arm(vendor: &str) {
     if let Ok(child) = cmd
         .arg(MODE)
         .arg(pid.to_string())
-        .env_remove("DAOZAI_TEST_CRASH")
+        .env_remove("DYNAMIC_ISLAND_TEST_CRASH")
         .spawn()
     {
         let _ = GUARD.set(Guard { finish, child });

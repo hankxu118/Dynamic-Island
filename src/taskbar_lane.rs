@@ -1,4 +1,4 @@
-//! 任务栏停靠：岛仔仍是自己的置顶窗口，收起时落在任务栏的空位里，展开时停在任务栏上沿。
+//! 任务栏停靠：灵动岛仍是自己的置顶窗口，收起时落在任务栏的空位里，展开时停在任务栏上沿。
 //!
 //! 空位按任务栏按钮的真实位置计算。Windows 11 的任务栏按钮由 XAML 绘制，传统子窗口
 //! （如 `MSTaskSwWClass`）的坐标与画面不一致，只能通过无障碍接口读取。
@@ -155,14 +155,14 @@ mod watch {
     #[derive(Default)]
     struct Shared { stop: AtomicBool, paused: AtomicBool, target: Mutex<Option<Target>>, slot: Mutex<Option<Slot>> }
 
-    /// 后台读取任务栏空位，并在任务栏盖到岛仔上面时唤醒界面。
+    /// 后台读取任务栏空位，并在任务栏盖到灵动岛上面时唤醒界面。
     pub struct Watch { shared: Arc<Shared> }
 
     impl Watch {
         pub fn start(wake: impl Fn() + Send + 'static) -> Self {
             let shared = Arc::new(Shared::default());
             let state = shared.clone();
-            let _ = std::thread::Builder::new().name("daozai-taskbar-lane".into()).spawn(move || unsafe { run(&state, wake) });
+            let _ = std::thread::Builder::new().name("dynamic-island-taskbar-lane".into()).spawn(move || unsafe { run(&state, wake) });
             Self { shared }
         }
 

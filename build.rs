@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 fn find_rc() -> Option<PathBuf> {
-    if let Some(rc) = env::var_os("DAOZAI_RC")
+    if let Some(rc) = env::var_os("DYNAMIC_ISLAND_RC")
         .map(PathBuf::from)
         .filter(|path| path.is_file())
     {
@@ -44,7 +44,8 @@ fn main() {
         .collect();
     assert_eq!(parts.len(), 3, "版本号格式应为 major.minor.patch");
     assert_eq!(version, format!("{}.{}.{}", parts[0], parts[1], parts[2]));
-    println!("cargo:rustc-env=DAOZAI_BUILD_LABEL={version}");
+    assert_eq!(version, env!("CARGO_PKG_VERSION"), "Cargo manifest is out of sync with music-island.version");
+    println!("cargo:rustc-env=DYNAMIC_ISLAND_BUILD_LABEL={version}");
     // Windows stores a fourth number in its binary version field. Keep visible strings at three.
     fs::write(
         out_dir.join("music-island-version.h"),
@@ -58,11 +59,11 @@ fn main() {
     println!("cargo:rerun-if-changed={resource}");
     println!("cargo:rerun-if-changed=assets/music-island.ico");
     println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-env-changed=DAOZAI_RC");
+    println!("cargo:rerun-if-env-changed=DYNAMIC_ISLAND_RC");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
-    let out = out_dir.join("daozai.res");
+    let out = out_dir.join("DynamicIsland.res");
     let Some(rc) = find_rc() else {
         println!("cargo:warning=rc.exe 未找到，跳过图标资源");
         return;

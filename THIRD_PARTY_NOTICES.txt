@@ -25,20 +25,10 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-以下保留岛仔上游的第三方声明和许可原文。涉及已移除的 AI 图标、命令、额度服务和脚本的描述仅记录上游用途，本音乐版不包含这些功能或资源。
-
-Google Antigravity 品牌标识
-assets/ai-icons/antigravity.svg 使用 Google Antigravity 官方单色图标，保留透明背景。
-官方素材：https://antigravity.google/press
-
-豆包品牌标识
-assets/ai-icons/doubao.png 使用豆包官方头像标识，保留原始配色与透明底。
-产品官网：https://www.doubao.com/chat/
-官方素材：https://lf-flow-web-cdn.doubao.com/obj/flow-doubao/doubao/web/doubao_avatar_new.png
+下列第三方声明沿用自上游项目，仅用于保留来源与许可记录，并非本音乐版的功能列表。
 
 fly-island
 https://github.com/flyl1u/fly-island
-微信任务栏提醒与 QQ Windows 通知接入参考其实现。
 
 MIT License
 
@@ -62,19 +52,10 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-日程来源标识
-飞书：https://lf-package-cn.feishucdn.com/obj/feishu-static/lark/open/website/favicon-logo.svg
-钉钉：https://img.alicdn.com/imgextra/i3/O1CN01WMvMRG1ks3Ixc9x1v_!!6000000004738-55-tps-32-32.svg（开放平台官网矢量标记，使用白色标记搭配蓝色底色）
-企业微信：https://wwcdn.weixin.qq.com/node/wwnl/wwnl/style/images/officialImages$h6afc438.svg（官网 LogoSingle 矢量图标）
-
-QQ 客户端标识
-assets/qq-client.png 来自 QQ Windows 客户端 9.9.21 内置的 resource/favicon-default.png（官方透明图标）。
-品牌规范：https://qq.design/brand/BrandDesign/Logo/
-
 无线设备电量协议
 CompX、HyperX、SteelSeries、XM2we、LAMZU、WLmouse、VAXEE、迈从、英菲克 IN10 和 CompX 键盘电量读取参考下列项目的协议说明与样本。
 可选电量组件使用 HaloBattery v1.18.0（3c2a07260ee0946879dbf4851939506ee20ef72f）的采集代码。
-组件的上游归属与运行时许可随独立组件分发，可运行 daozai-halo.exe --licenses 查看。
+组件的上游归属与运行时许可随独立组件分发。
 https://github.com/HeyOkay/HaloBattery
 https://github.com/andrewrabert/python-pulsar-mouse-tool
 https://github.com/LennardKittner/HyperHeadset
@@ -114,7 +95,6 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 TokenBar
-额度接口映射、凭据文件结构及 Windows 代理处理参考本机 TokenBar 项目。
 
 MIT License
 
@@ -141,9 +121,7 @@ SOFTWARE.
 
 LobeHub Icons
 https://github.com/lobehub/lobe-icons
-AI 服务标识用于识别相应服务。
-新增标识来源：packages/static-svg/icons/opencode.svg、minimax-color.svg、zhipu.svg。
-对应本项目 assets/ai-icons/opencode.svg、minimax.svg、glm.svg；沿用下列 MIT 许可，不授予商标权。
+沿用下列 MIT 许可，不授予商标权。
 
 MIT License
 
@@ -170,7 +148,6 @@ SOFTWARE.
 
 ai-usagebar
 https://github.com/akitaonrails/ai-usagebar
-Grok Bot Windows 凭据读取与周额度协议参考。
 
 MIT License
 
@@ -224,7 +201,6 @@ SOFTWARE.
 
 CodeBurn
 https://github.com/getagentseal/codeburn
-Grok Bot 额度字段与无个人额度状态处理参考。
 
 MIT License
 
@@ -248,9 +224,8 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-CodexBar — Gemini 网页订阅额度
+CodexBar
 https://github.com/steipete/CodexBar
-借鉴 gemini-web 插件的只读用量查询与周期字段映射。
 
 MIT License
 
@@ -275,7 +250,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 
-Zstandard（Claude 本地额度缓存解压）
+Zstandard
 zstd 0.13.4、zstd-safe 7.4.0、zstd-sys 2.1.2+zstd.1.5.7
 https://github.com/gyscos/zstd-rs
 
@@ -61867,12 +61842,10 @@ Open-Meteo 天气数据
 https://open-meteo.com/
 天气与地理编码数据按 CC BY 4.0 授权，来源信息见 https://open-meteo.com/en/licence 。
 许可：https://creativecommons.org/licenses/by/4.0/
-界面会将温度取整显示，并将天气代码转换为中文描述与矢量图标。
 
 
 rquickjs 0.8.1（含 rquickjs-core 与 rquickjs-sys）
 https://github.com/DelSkayn/rquickjs
-用于本地执行兼容 CC Switch 的额度查询脚本。
 
 MIT License
 
@@ -61928,7 +61901,6 @@ THE SOFTWARE.
 
 lunar-javascript
 https://github.com/6tail/lunar-javascript/tree/5c92e62c904ba5cc0b62f032796aeef433702268
-日历原型采用该项目生成的农历和节气年度数据。
 
 MIT License
 

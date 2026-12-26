@@ -222,7 +222,7 @@ pub(crate) fn process_exe(source:&str)->Option<String> {
 #[cfg(windows)]
 mod platform {
     use windows::{core::Interface,Win32::{
-        Media::Audio::{AudioSessionStateExpired,IAudioSessionControl,IAudioSessionControl2,IAudioSessionManager2,IMMDeviceEnumerator,ISimpleAudioVolume,MMDeviceEnumerator,DEVICE_STATE_ACTIVE,eRender},
+        Media::Audio::{AudioSessionStateActive,AudioSessionStateExpired,IAudioSessionControl,IAudioSessionControl2,IAudioSessionManager2,IMMDeviceEnumerator,ISimpleAudioVolume,MMDeviceEnumerator,DEVICE_STATE_ACTIVE,eRender},
         System::Com::{CoCreateInstance,CoInitializeEx,CLSCTX_ALL,COINIT_MULTITHREADED},
     }};
 
@@ -232,8 +232,11 @@ mod platform {
         crate::smtc::player_process::app_id_is(pid,source)
     }
 
-    pub fn sessions(source:&str)->Vec<ISimpleAudioVolume> {
-        enumerate(source,false).into_iter().filter_map(|session|session.cast().ok()).collect()
+    pub fn sessions(source:&str)->Vec<(bool, ISimpleAudioVolume)> {
+        enumerate(source,false).into_iter().filter_map(|session| {
+            let active = unsafe { session.GetState().ok() == Some(AudioSessionStateActive) };
+            Some((active, session.cast().ok()?))
+        }).collect()
     }
 
     // Only the read-only meter may look at the secondary playback process.
@@ -280,11 +283,22 @@ mod platform {
     }
 }
 
+// A player may leave dormant sessions on a previous output. Only use
+// those as a fallback while paused or if no live mixer can be read.
+#[cfg(any(windows, test))]
+fn mixer_state(values: impl Iterator<Item = (bool, u32, bool)>) -> Option<(u32, bool)> {
+    values.reduce(|a, b| match a.0.cmp(&b.0) {
+        std::cmp::Ordering::Greater => a,
+        std::cmp::Ordering::Less => b,
+        std::cmp::Ordering::Equal => (a.0, a.1.max(b.1), a.2 && b.2),
+    }).map(|(_, value, mute)| (value, mute))
+}
+
 #[cfg(windows)]
 pub fn read(source:&str)->Option<(u32,bool)> {
-    platform::sessions(source).iter().filter_map(|session|unsafe {
-        Some(((session.GetMasterVolume().ok()?*100.0).round() as u32,session.GetMute().ok()?.as_bool()))
-    }).reduce(|a,b|(a.0.max(b.0),a.1 && b.1))
+    mixer_state(platform::sessions(source).iter().filter_map(|(active, session)|unsafe {
+        Some((*active,(session.GetMasterVolume().ok()?*100.0).round() as u32,session.GetMute().ok()?.as_bool()))
+    }))
 }
 
 #[cfg(windows)]
@@ -306,7 +320,7 @@ pub fn set_mute(source:&str,muted:bool)->bool {
 fn apply(source:&str,deadline:Instant,change:impl Fn(&windows::Win32::Media::Audio::ISimpleAudioVolume)->bool)->bool {
     let sessions=platform::sessions(source);
     let mut success=!sessions.is_empty();
-    for session in &sessions{
+    for (_, session) in &sessions{
         if Instant::now()>=deadline{return false;}
         success=change(session) && success;
     }
@@ -324,6 +338,18 @@ pub fn set_mute(_source:&str,_muted:bool)->bool{false}
 mod tests {
     use super::*;
     #[test]
+    fn music_volume_readback_ignores_an_old_output_when_a_player_is_active() {
+        let active = (true, 37, true);
+        let old = (false, 100, false);
+        for readings in [[active, old], [old, active]] {
+            assert_eq!(mixer_state(readings.into_iter()), Some((37, true)));
+        }
+        assert_eq!(mixer_state([old, (false, 21, true)].into_iter()), Some((100, false)));
+        assert_eq!(mixer_state([active, (true, 51, false)].into_iter()), Some((51, false)));
+        assert_eq!(mixer_state(std::iter::empty()), None);
+    }
+
+    #[test]
     fn player_names_require_an_exact_executable_or_packaged_identity(){
         for (source,exe) in [("QQMusic.exe","qqmusic.exe"),("Tencent.QQMusic","qqmusic.exe"),("kugou","kugou.exe"),("汽水音乐","sodamusic.exe"),
             ("com.soda.music","sodamusic.exe"),("SpotifyMusic","spotify.exe")]{assert_eq!(executable(source).as_deref(),Some(exe));}
@@ -335,7 +361,7 @@ mod tests {
         assert!(submit(Box::new(move||{let _=entered.send(());let _=wait.recv_timeout(Duration::from_secs(10));})));
         started.recv_timeout(Duration::from_secs(2)).unwrap();
         let mut reader=Reader::default();let start=Instant::now();
-        for i in 0..20 {assert_eq!(reader.poll(&format!("daozai-stuck-{i}.exe")),None);}
+        for i in 0..20 {assert_eq!(reader.poll(&format!("dynamic-island-stuck-{i}.exe")),None);}
         assert!(start.elapsed()<Duration::from_millis(200),"音量线程卡住时，采样线程不能跟着等待");
         drop(release);
     }
@@ -352,8 +378,8 @@ mod tests {
 
     #[test]
     fn unknown_player_cannot_change_system_volume(){
-        assert_eq!(read("daozai-missing-player.exe"),None);
-        assert!(!set_volume("daozai-missing-player.exe",100));
+        assert_eq!(read("dynamic-island-missing-player.exe"),None);
+        assert!(!set_volume("dynamic-island-missing-player.exe",100));
         assert!(!set_mute("",true));
     }
 
@@ -386,7 +412,7 @@ let before=master();
             assert!((b.GetMasterVolume().unwrap()-0.27).abs()<0.001);
             assert!(set_mute(&source,true));assert!(a.GetMute().unwrap().as_bool() && b.GetMute().unwrap().as_bool());
             assert!(set_volume(&source,19));assert_eq!(read(&source),Some((19,false)));
-            assert!(!set_volume("daozai-missing-player.exe",100));assert_eq!(read(&source),Some((19,false)));
+            assert!(!set_volume("dynamic-island-missing-player.exe",100));assert_eq!(read(&source),Some((19,false)));
             assert!(set_volume(&source,999));assert_eq!(read(&source),Some((100,false)));
             assert_eq!(master(),before,"应用音量不能改变系统主音量或静音");
             println!("双会话音量、静音、解除静音、边界和系统音量隔离验证通过");

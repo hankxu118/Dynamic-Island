@@ -433,33 +433,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 
 [[package]]
-name = "daozai"
-version = "0.6.80"
-dependencies = [
- "ab_glyph",
- "base64 0.22.1",
- "chrono",
- "eframe",
- "egui-wgpu",
- "egui_extras",
- "flate2",
- "image",
- "memmap2",
- "pollster",
- "raw-window-handle",
- "regex",
- "ring",
- "serde",
- "serde_json",
- "svgtypes",
- "ureq",
- "url",
- "wgpu",
- "windows",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "data-url"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -521,6 +494,33 @@ name = "dpi"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
+
+[[package]]
+name = "dynamic-island"
+version = "2.4.5"
+dependencies = [
+ "ab_glyph",
+ "base64 0.22.1",
+ "chrono",
+ "eframe",
+ "egui-wgpu",
+ "egui_extras",
+ "flate2",
+ "image",
+ "memmap2",
+ "pollster",
+ "raw-window-handle",
+ "regex",
+ "ring",
+ "serde",
+ "serde_json",
+ "svgtypes",
+ "ureq",
+ "url",
+ "wgpu",
+ "windows",
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "ecolor"

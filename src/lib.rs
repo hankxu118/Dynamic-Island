@@ -1,5 +1,6 @@
 //! Windows music island, synchronized lyrics and compact idle clock.
-pub const APP_VERSION: &str = env!("DAOZAI_BUILD_LABEL");
+pub const HTTP_USER_AGENT: &str = concat!("DynamicIsland/", env!("DYNAMIC_ISLAND_BUILD_LABEL"), " (Windows)");
+pub const APP_VERSION: &str = env!("DYNAMIC_ISLAND_BUILD_LABEL");
 pub const APP_NAME: &str = "Dynamic Island";
 
 pub mod anim;
@@ -32,7 +33,7 @@ mod pages;
 pub mod paint;
 pub mod poll_clock;
 #[cfg(test)]
-#[path = "bin/daozai-record/raster.rs"]
+#[path = "bin/record/raster.rs"]
 mod preview_raster;
 pub mod renderer;
 pub mod resources;

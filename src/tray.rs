@@ -23,7 +23,7 @@ const RUN_VALUE: PCWSTR = w!("Dynamic Island");
 const STARTUP_APPROVED_RUN: PCWSTR =
     w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run");
 const RUN_COMMAND_MAX: usize = 260;
-const MUTEX_NAME: PCWSTR = w!("Local\\Daozai.SingleInstance");
+const MUTEX_NAME: PCWSTR = w!("Local\\DynamicIsland.SingleInstance");
 struct Ctx {
     tx: Sender<()>,
 }
@@ -65,7 +65,7 @@ impl Activation {
                     return;
                 };
                 let hinst = HINSTANCE(module.0);
-                let class = w!("DaozaiTray");
+                let class = w!("DynamicIslandTray");
                 let wc = WNDCLASSW {
                     style: WNDCLASS_STYLES(0),
                     lpfnWndProc: Some(wndproc),
@@ -312,7 +312,7 @@ fn request_existing_window(hwnd: HWND) -> bool {
 
 pub fn activate_existing() -> bool {
     unsafe {
-        let Ok(tray) = FindWindowW(w!("DaozaiTray"), PCWSTR::null()) else {
+        let Ok(tray) = FindWindowW(w!("DynamicIslandTray"), PCWSTR::null()) else {
             return false;
         };
         let Ok(window) = FindWindowW(PCWSTR::null(), w!("Dynamic Island")) else {

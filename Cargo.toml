@@ -1,20 +1,20 @@
 [package]
 autobins = false
 publish = false
-name = "daozai"
-version = "0.6.80"
+name = "dynamic-island"
+version = "2.4.5"
 edition = "2021"
 license = "MIT"
 description = "Dynamic Island for Windows. Now playing, synced lyrics and a quiet clock."
 repository = "https://github.com/hankxu118/Dynamic-Island"
-default-run = "daozai"
+default-run = "DynamicIsland"
 
 [lib]
-name = "daozai"
+name = "dynamic_island"
 path = "src/lib.rs"
 
 [[bin]]
-name = "daozai"
+name = "DynamicIsland"
 path = "src/main.rs"
 
 [features]

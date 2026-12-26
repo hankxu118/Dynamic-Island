@@ -1,9 +1,9 @@
-//! 触控兼容层：轻点岛仔显示区域展开岛仔，左右滑动切换功能页，上滑收回。
+//! 触控兼容层：轻点灵动岛显示区域展开灵动岛，左右滑动切换功能页，上滑收回。
 //!
 //! 触摸事件由 winit 转成 `egui::Event::Touch` 送进主循环，这里只读这一串事件：
 //! 不额外开线程、不轮询，也不改原有输入路径。手势识别是一段纯逻辑状态机，
 //! 判定结果交给 `App`，在下一帧按原有的「悬停展开 / 左右按钮翻页 / 强制收起」路径执行，因此
-//! 鼠标、键盘、滚轮和插件的行为都不受影响。窗口外的空白触摸由原生层的短期低开销钩子兜底。
+//! 鼠标、键盘和滚轮的行为都不受影响。窗口外的空白触摸由原生层的短期低开销钩子兜底。
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -16,12 +16,12 @@ use eframe::egui::{Event, TouchPhase};
 pub enum Gesture {
     /// 手指刚按下，带着触点坐标。只记录起点，不因按下立即展开，避免按住不放误触。
     Press(f32, f32),
-    /// 手指在原地点了一下（没有变成滑动），带着触点坐标。收起时点击岛仔区域展开，展开时用于判断是否点在空白处。
+    /// 手指在原地点了一下（没有变成滑动），带着触点坐标。收起时点击灵动岛区域展开，展开时用于判断是否点在空白处。
     Tap(f32, f32),
     /// 原生窗口子类直接识别出的轻点（不依赖 egui 触摸事件的坐标/投递）。
-    /// 起点已经在原生命中区内校验过，界面直接按点击岛仔区域处理。
+    /// 起点已经在原生命中区内校验过，界面直接按点击灵动岛区域处理。
     NativeTap,
-    /// 手指纵向往上拖：仅展开时由界面收回岛仔；收起状态不再用滑动展开。
+    /// 手指纵向往上拖：仅展开时由界面收回灵动岛；收起状态不再用滑动展开。
     Collapse,
     /// 手指向左滑：下一页面（相当于点击右箭头）。
     NextPage,
@@ -123,11 +123,11 @@ static LAST_MS: AtomicU64 = AtomicU64::new(0);
 static POINT_X: AtomicU32 = AtomicU32::new(0);
 static POINT_Y: AtomicU32 = AtomicU32::new(0);
 static ACTIVE: AtomicBool = AtomicBool::new(false);
-/// 手指抬起后系统光标可能停在触摸点，岛仔会误以为指针还悬停着。
+/// 手指抬起后系统光标可能停在触摸点，灵动岛会误以为指针还悬停着。
 static STALE: AtomicBool = AtomicBool::new(false);
 static STALE_X: AtomicU32 = AtomicU32::new(0);
 static STALE_Y: AtomicU32 = AtomicU32::new(0);
-/// 原生窗口在触摸会话期间监听到岛仔窗口外的点击（屏幕空白处），由界面下一帧消费收起。
+/// 原生窗口在触摸会话期间监听到灵动岛窗口外的点击（屏幕空白处），由界面下一帧消费收起。
 static BLANK_TAP: AtomicBool = AtomicBool::new(false);
 static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
 
@@ -244,7 +244,7 @@ pub fn stale_point(x: f32, y: f32) -> bool {
     false
 }
 
-/// 原生低层鼠标钩子在触摸会话期间发现岛仔命中区之外的点击时记录一次空白点击。
+/// 原生低层鼠标钩子在触摸会话期间发现灵动岛命中区之外的点击时记录一次空白点击。
 pub fn note_blank_tap() {
     BLANK_TAP.store(true, Ordering::Release);
 }
@@ -297,7 +297,7 @@ static NATIVE_TAP: AtomicBool = AtomicBool::new(false);
 ///
 /// 与 egui 触摸状态机相互独立：`WM_TOUCH` 用触点 id，触摸提升出的鼠标消息用
 /// [`NATIVE_MOUSE_ID`]，两路分别跟踪同一根手指；只要某一路起点 `start_inside`
-/// 在岛仔命中区内、抬起时仍是短距离短时间的轻点就置一次 `NativeTap`。
+/// 在灵动岛命中区内、抬起时仍是短距离短时间的轻点就置一次 `NativeTap`。
 /// 返回 true 表示这次事件新触发了轻点。
 pub fn native_touch(id: u64, phase: NativeTouchPhase, x: f32, y: f32, start_inside: bool) -> bool {
     let at = now();
@@ -326,7 +326,7 @@ pub fn native_touch(id: u64, phase: NativeTouchPhase, x: f32, y: f32, start_insi
                 return false;
             }
             session.last_ms = now_ms;
-            // 拖动中只更新轨迹（供上滑/翻页判定标记 fired），不再用滑动展开岛仔。
+            // 拖动中只更新轨迹（供上滑/翻页判定标记 fired），不再用滑动展开灵动岛。
             let _ = session.tracker.feed((x, y), at);
             false
         }

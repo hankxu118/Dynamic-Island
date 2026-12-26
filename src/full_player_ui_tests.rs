@@ -24,6 +24,25 @@ fn open_view(h: &mut H) {
     assert_eq!(h.app.hold_open, before);
     assert!(h.cmds.is_empty());
 }
+
+#[cfg(windows)]
+#[test]
+fn music_queue_full_screen_opens_in_place_and_escape_returns_to_controls() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut ui=Screen::new([1260,800],1.);
+    ui.h.app.media.source="cloudmusic.exe".into();
+    ui.h.app.media.song_id=Some(102);
+    super::queue_ui::inject(&mut ui.h.app);
+    ui.frame(vec![]);
+    let epoch=ui.h.app.mode_menu.epoch;
+    let p=ui.hits[&egui::Id::new(("card",true,("m-queue",epoch)))].center();
+    ui.click(p);
+    ui.frame(vec![]);
+    assert!(ui.h.app.mode_menu.full());
+    ui.snapshot("queue-fullscreen.png");
+    ui.key(egui::Key::Escape);
+    assert!(!ui.h.app.mode_menu.full() && ui.h.app.full_player_open() && ui.h.cmds.is_empty());
+}
 impl Screen {
     fn new(size: [u32; 2], scale: f32) -> Self {
         let mut h = player(410);
@@ -62,6 +81,7 @@ impl Screen {
         let size = self.size;
         let scale = self.scale;
         let closing = std::mem::take(&mut self.close);
+        let epoch = self.h.app.mode_menu.epoch;
         let output = Arc::new(Mutex::new(None));
         let capture = output.clone();
         let hits = Arc::new(Mutex::new(HashMap::new()));
@@ -110,6 +130,9 @@ impl Screen {
                     egui::Id::new("full-album"),
                     egui::Id::new("full-return"),
                     egui::Id::new(("card", true, "full-mute")),
+                    egui::Id::new(("card", true, ("m-mode", epoch))),
+                    egui::Id::new(("card", true, ("m-queue", epoch))),
+                    egui::Id::new(("card", true, ("m-mode-choice", epoch, 1_usize))),
                 ] {
                     if let Some(r) = ctx.read_response(key) {
                         rects.insert(key, r.interact_rect);
@@ -255,6 +278,9 @@ fn fullscreen_cover_lyrics_layout_reflow_and_theme() {
         let mut ui = Screen::new(size, scale);
         let outer = Rect::from_min_size(Pos2::ZERO, egui::vec2(size[0] as f32, size[1] as f32));
         let album = ui.hits[&egui::Id::new("full-album")];
+        // The sample has no writable mode controls. In particular it must
+        // not leave a phantom click target under the song list icon.
+        assert!(!ui.hits.contains_key(&egui::Id::new(("card",true,("m-mode",ui.h.app.mode_menu.epoch)))));
         assert_eq!(ui.hits.len(), 8);
         assert!((album.width() - album.height()).abs() < 0.1);
         for item in ui.hits.values() {
@@ -276,6 +302,36 @@ fn fullscreen_cover_lyrics_layout_reflow_and_theme() {
             ui.snapshot("fullscreen-light.png");
         }
     }
+}
+
+#[test]
+fn playback_mode_fullscreen_keeps_escape_and_lyrics_separate() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut ui = Screen::new([1180, 740], 1.);
+    ui.h.app.media.modes.can_shuffle = true;
+    ui.h.app.media.modes.can_repeat = true;
+    ui.h.app.media.modes.shuffle = Some(false);
+    ui.h.app.media.modes.repeat = Some(crate::smtc::Repeat::Off);
+    ui.frame(vec![]);
+    let epoch = ui.h.app.mode_menu.epoch;
+    let mode = ui.hits[&egui::Id::new(("card", true, ("m-mode", epoch)))].center();
+    ui.click(mode);
+    assert!(ui.h.app.mode_menu.full());
+    for _ in 0..10 {ui.frame(vec![]);}
+    ui.snapshot("mode-fullscreen.png");
+    ui.key(egui::Key::Escape);
+    assert!(!ui.h.app.mode_menu.full() && ui.h.app.full_player_open());
+    ui.click(mode);
+    ui.frame(vec![]);
+    let lyric = shape_text(&ui.h, "晚风把").unwrap().center();
+    ui.click(lyric);
+    assert!(ui.h.cmds.is_empty());
+    assert!(!ui.h.app.mode_menu.full());
+    ui.click(mode);
+    ui.frame(vec![]);
+    let shuffle = ui.hits[&egui::Id::new(("card", true, ("m-mode-choice", epoch, 1_usize)))].center();
+    ui.click(shuffle);
+    assert_eq!(ui.h.cmds, [Cmd::Media(Transport::PlaybackMode(crate::smtc::ModeChange::Shuffle(true)))]);
 }
 
 #[test]

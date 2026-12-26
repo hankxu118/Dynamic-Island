@@ -55,20 +55,26 @@ fn env_dir(key: &str) -> PathBuf {
     PathBuf::from(std::env::var(key).unwrap_or_else(|_| ".".into()))
 }
 
+#[path = "upgrade.rs"]
+mod upgrade;
+
 pub fn config_dir() -> PathBuf {
-    if let Ok(root) = std::env::var("DAOZAI_DATA_DIR") {
+    if let Some(root) = std::env::var_os("DYNAMIC_ISLAND_DATA_DIR").filter(|v| !v.is_empty()) {
         return PathBuf::from(root);
     }
-    env_dir("APPDATA").join("Daozai")
+    env_dir("APPDATA").join("DynamicIsland")
 }
 
 fn read_kv(path: &Path) -> Vec<(String, String)> {
+    let Ok(text) = fs::read_to_string(path) else { return Vec::new() };
+    parse_kv(&text)
+}
+
+fn parse_kv(text: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
-    if let Ok(text) = fs::read_to_string(path) {
-        for line in text.trim_start_matches('\u{feff}').lines() {
-            if let Some((k, v)) = line.split_once('=') {
-                out.push((k.trim().to_string(), v.trim().to_string()));
-            }
+    for line in text.trim_start_matches('\u{feff}').lines() {
+        if let Some((k, v)) = line.split_once('=') {
+            out.push((k.trim().to_string(), v.trim().to_string()));
         }
     }
     out
@@ -460,10 +466,20 @@ impl Settings {
         self.island_offset.clamp(-ISLAND_OFFSET_MAX, ISLAND_OFFSET_MAX) as f32 / ISLAND_OFFSET_MAX as f32
     }
     pub fn load() -> Self {
+        // Only use the old profile when no new preferences exist. The normal
+        // first-run save writes the validated settings to the new directory.
+        let path = config_dir().join("settings.txt");
+        let previous = std::env::var_os("APPDATA")
+            .filter(|_| std::env::var_os("DYNAMIC_ISLAND_DATA_DIR").is_none())
+            .map(PathBuf::from);
+        Self::from_pairs(upgrade::preferences(&path, previous.as_deref()))
+    }
+
+    fn from_pairs(pairs: Vec<(String, String)>) -> Self {
         let mut s = Self::default();
         let mut has_island_lyrics = false;
         let mut size_auto = None;
-        for (k, v) in read_kv(&config_dir().join("settings.txt")) {
+        for (k, v) in pairs {
             match k.as_str() {
                 "language" => s.language = Language::parse(&v),
                 "island_player" => {

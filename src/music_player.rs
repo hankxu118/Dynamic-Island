@@ -6,6 +6,10 @@ use super::*;
 #[path="cover_texture.rs"] pub(super) mod cover_texture;
 #[path="side_music_capsule.rs"] mod side_music;
 #[path="full_player.rs"] mod full_player;
+#[path="mode_controls.rs"] mod mode_controls;
+#[cfg(windows)]
+#[path="queue_controls.rs"] mod queue_controls;
+pub(crate) use mode_controls::ModeMenu;
 pub(crate) use full_player::FullPlayer;
 pub(super) const SINGLE_W:f32=single::WIDTH;
 pub(super) const SINGLE_H:f32=single::HEIGHT;
@@ -251,7 +255,7 @@ impl App {
         let playing=c.ui.ctx().animate_bool_with_time(egui::Id::new("np-playing"),self.media.playing,
             if motion::enabled(c.ui.ctx()){0.18}else{0.0});
         let desktop=!compact && self.show_lyrics;
-        let gap=if compact && self.taskbar_lane.is_some(){28.0}else if compact {25.0}else if desktop{36.0}else{40.0};
+        let gap=if compact && self.taskbar_lane.is_some(){28.0}else if compact {25.0}else{36.0};
         let hit_size=if compact && self.taskbar_lane.is_some(){28.0}else if compact {24.0}else{36.0};
         for (i,action,id,label) in [
             (-1,Transport::Prev,"prev",crate::tr!("上一首","Previous")),
@@ -260,7 +264,7 @@ impl App {
         ] {
             if !full && i!=0 {continue;}
             let x=cx+i as f32*gap;
-            let width=if !compact && !desktop && i==0 {44.0}else{hit_size};
+            let width=hit_size;
             let hit=c.hit(x-width*0.5,y-hit_size*0.5,width,hit_size,("island-control",compact,id))
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
             if compact && c.live {self.lyric_control_rects.push((self.dock(),hit.interact_rect));}
@@ -271,7 +275,7 @@ impl App {
             if primary && desktop {
                 dc.circle(x,y,15.5,Color32::from_white_alpha((24.+25.*hover) as u8));
             }else if primary {
-                dc.fill(x-22.,y-14.,44.,28.,14.,Color32::from_gray((242.+13.*hover) as u8));
+                dc.fill(x-18.,y-14.,36.,28.,14.,Color32::from_gray((242.+13.*hover) as u8));
             }else if hover>0.0 {
                 dc.circle(x,y,hit_size*0.43,Color32::from_white_alpha((hover*26.) as u8));
             }
@@ -293,7 +297,7 @@ impl App {
                 c.painter.rect_filled(rect,5.0,Color32::from_white_alpha(14));
             }
         } else {
-            self.music_rounded_surface(&c.painter,rect,self.music_closed_radius(rect.height()));
+            self.music_rounded_surface(&c.painter,rect,self.music_closed_radius(rect.width().min(rect.height())));
         }
         let ctx=ui.ctx();
         let layer=c.painter.layer_id();
@@ -332,7 +336,10 @@ impl App {
         }
         if w<56.0 {
             if w>=24.0 && !self.settings.player.hide_cover {
-                self.island_cover(&c,w*0.5-10.0,cy-10.0,20.0);
+                let edge=if self.taskbar_lane.is_some() && self.rounded_music_capsule() {
+                    ((w.min(2.*cy)-3.) * std::f32::consts::FRAC_1_SQRT_2).clamp(2.,20.)
+                }else{20.};
+                self.island_cover(&c,(w-edge)*0.5,cy-edge*0.5,edge);
             }else if w>=25. {
                 if self.meter_fraction(&c)>0.001 {self.island_meter(&c,w*0.5,cy,0.8);}
                 else {crate::paint::note(&c,w*0.5,cy,13.,theme::WHITE);}
@@ -493,9 +500,13 @@ impl App {
         let hidden=self.settings.player.hide_cover;
         let show=self.settings.player.controls && hover && w>=72.;
         let full=w>=if hidden{102.}else{130.};
+        // Keep the artwork inside the rounded ends on narrow taskbars.
         let round=self.rounded_music_capsule();
-        let left=if round{10.0}else{3.0};
-        let art=if round {(2.0*cy-10.0).clamp(12.,20.)}else{(2.0*cy-6.0).clamp(16.,26.)};
+        let art=if round {(2.*cy-10.).clamp(2.,20.)}else{(2.0*cy-6.0).clamp(16.,26.)};
+        let left=if round{
+            let safe=(cy-1.5).max(art*0.5);
+            (cy-(safe*safe-art*art*0.25).max(0.).sqrt()).max(10.)
+        }else{3.0};
         if !hidden {
             self.island_cover(c,left,cy-art*0.5,art);
             // Resident and flyout are live at the same time. Their independent
@@ -583,6 +594,23 @@ impl App {
     }
 
     pub(super) fn music_panel(&mut self,c:&Card,_env:&Env,cmds:&mut Vec<Cmd>) {
+        let hidden=self.settings.player.hide_cover;
+        let (x,y,width)=if self.show_lyrics {
+            (if hidden{188.}else{284.},154.,SINGLE_W)
+        }else{
+            (if hidden{170.}else{250.},108.,416.)
+        };
+        #[cfg(windows)]
+        if self.queue_page(c,width,if self.show_lyrics{SINGLE_H}else{140.},false,cmds){return;}
+        if self.mode_menu.panel() {
+            self.music_panel_body(&c.ghost(),cmds);
+        }else{
+            self.music_panel_body(c,cmds);
+        }
+        self.mode_control(c,x,y,width,false,cmds);
+    }
+
+    fn music_panel_body(&mut self,c:&Card,cmds:&mut Vec<Cmd>) {
         if !self.show_lyrics {
             // Compact player uses the same transport and typography. Retain
             // both lyric shortcuts and the native application's volume popup.
@@ -605,18 +633,22 @@ impl App {
             let pos=self.island_scrubber(c,left+gap,71.,401.-left-gap*2.,false,cmds);
             c.centered_text(left,71.,&crate::pages::mmss(pos),11.,W::Regular,theme::GRAY,H::Left);
             c.centered_text(401.,71.,&total,11.,W::Regular,theme::GRAY,H::Right);
-            self.island_controls(c,if hidden{102.}else{199.},108.,false,true,cmds);
-            let lyric=c.hit(263.,93.,35.,30.,"m-lyr").on_hover_cursor(egui::CursorIcon::PointingHand);
+            self.island_controls(c,if hidden{102.}else{182.},108.,false,true,cmds);
+            let crowded=!hidden && self.mode_menu.both_controls(&self.media.modes);
+            let lx=if crowded{290.}else{263.};
+            let lyric=c.hit(lx,93.,35.,30.,"m-lyr").on_hover_cursor(egui::CursorIcon::PointingHand);
             let label=crate::tr!("词","Lyrics");
-            c.centered_text(280.5,108.,label,11.,W::Regular,if lyric.hovered(){theme::WHITE}else{theme::GRAY},H::Center);
+            c.centered_text(lx+17.5,108.,label,11.,W::Regular,if lyric.hovered(){theme::WHITE}else{theme::GRAY},H::Center);
             if lyric.on_hover_text(crate::tr!("显示歌词","Show lyrics")).clicked(){
                 self.show_lyrics=true;self.settings.lyrics_enabled=true;self.settings.save();
             }
             if !self.side(){
                 let on=self.settings.island_lyrics;
-                let btn=c.hit(300.,94.,64.,28.,"m-island-lyrics").on_hover_cursor(egui::CursorIcon::PointingHand);
-                c.fill(300.,96.,64.,24.,12.,Color32::from_white_alpha(if btn.hovered(){39}else{22}));
-                c.centered_text(332.,108.,crate::tr!("岛上歌词","Island lyrics"),10.,W::Regular,
+                let (left,w)=if crowded{(326.,42.)}else{(300.,64.)};
+                let btn=c.hit(left,94.,w,28.,"m-island-lyrics").on_hover_cursor(egui::CursorIcon::PointingHand);
+                c.fill(left,96.,w,24.,12.,Color32::from_white_alpha(if btn.hovered(){39}else{22}));
+                let caption=if crowded {crate::tr!("岛上歌词","Island")}else{crate::tr!("岛上歌词","Island lyrics")};
+                c.centered_text(left+w*0.5,108.,caption,if crowded{9.}else{10.},W::Regular,
                     if on{theme::control_accent(true)}else{theme::GRAY},H::Center);
                 if btn.clicked(){self.settings.island_lyrics=!on;self.settings.save();}
             }

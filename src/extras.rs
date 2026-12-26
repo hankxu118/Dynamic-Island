@@ -19,7 +19,7 @@ pub(crate) fn settings_hint(ui: &mut egui::Ui, text: &str) {
 
 impl App {
     pub fn settings_viewport_id() -> egui::ViewportId {
-        egui::ViewportId::from_hash_of("daozai-settings")
+        egui::ViewportId::from_hash_of("dynamic-island-settings")
     }
 
     pub fn settings_ui(&mut self, ctx: &egui::Context, autostart: impl Into<crate::model::AutostartState>) {
@@ -38,7 +38,7 @@ impl App {
         ctx.show_viewport_immediate(
             id,
             egui::ViewportBuilder::default()
-                .with_title(crate::tr!("Dynamic Island 设置", "Dynamic Island Settings"))
+                .with_title(crate::settings_window::title())
                 .with_inner_size([774.0, 590.0])
                 .with_decorations(true)
                 .with_resizable(true)

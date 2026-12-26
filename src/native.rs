@@ -28,7 +28,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 #[path = "native_capture.rs"]
 mod capture;
 
-const SUBCLASS_ID: usize = 0x4E55_5341; // "DAOZAI"
+const SUBCLASS_ID: usize = 0x4449_534C; // "DISL"
 #[allow(dead_code)]
 const WS_EX_NOREDIRECTIONBITMAP: isize = 0x0020_0000;
 
@@ -199,7 +199,7 @@ unsafe fn set_mouse_passthrough_style(hwnd: HWND, passive: bool, keep_layered: b
 // 仅在切页把鼠标留在岛外时接续垂直滚轮。点击、横滚和移出都会立即交还下层窗口。
 
 // 仅在触摸展开会话期间监看窗口外的空白点击：命中区之外的鼠标/触摸按下立刻通知界面收起。
-// 触摸点在窗口外时触摸事件不会送进岛仔窗口，因此不能只靠窗口内的 Touch 事件。
+// 触摸点在窗口外时触摸事件不会送进灵动岛窗口，因此不能只靠窗口内的 Touch 事件。
 unsafe fn touch_blank_click_outside(hwnd:HWND,pt:POINT)->bool {
     let mut window=RECT::default();
     GetWindowRect(hwnd,&mut window).is_ok()
@@ -228,7 +228,7 @@ unsafe extern "system" fn on_touch_blank_tap(code:i32,wp:WPARAM,lp:LPARAM)->LRES
 /// 仅在触摸展开期间轮询，会话结束就退出。
 fn ensure_touch_blank_poller(ctx:eframe::egui::Context) {
     if TOUCH_BLANK_POLLER.swap(true,Ordering::AcqRel) { return; }
-    let spawned=std::thread::Builder::new().name("daozai-touch-blank".into()).spawn(move||{
+    let spawned=std::thread::Builder::new().name("dynamic-island-touch-blank".into()).spawn(move||{
         let mut was_down=false;
         let mut armed=false;
         loop {
@@ -308,7 +308,7 @@ fn watch_drag(hwnd:HWND,ctx:eframe::egui::Context,wake:Arc<Mutex<PointerWake>>){
     let mut was_down=false;
     let mut last_hover=None;
     let mut was_over_hover_area=false;
-    let _=std::thread::Builder::new().name("daozai-drag-watch".into()).spawn(move||loop{
+    let _=std::thread::Builder::new().name("dynamic-island-drag-watch".into()).spawn(move||loop{
         std::thread::sleep(std::time::Duration::from_millis(80));
         unsafe {
             let hwnd=HWND(raw as *mut _);
@@ -806,12 +806,12 @@ enum Layering {
 
 /// 本机验证分层显示的开关：None 不启用；Some(false) 按需要分层的显卡处理；Some(true) 另外假装读回的画面没有透明通道。
 fn layering_disabled()->bool {
-    std::env::var("DAOZAI_LAYERED").is_ok_and(|value|value.trim()=="0")
+    std::env::var("DYNAMIC_ISLAND_LAYERED").is_ok_and(|value|value.trim()=="0")
 }
 
 fn outline_test()->Option<bool> {
     static VALUE:std::sync::OnceLock<Option<bool>>=std::sync::OnceLock::new();
-    *VALUE.get_or_init(||match std::env::var("DAOZAI_OUTLINE_TEST").ok()?.trim().to_ascii_lowercase().as_str() {
+    *VALUE.get_or_init(||match std::env::var("DYNAMIC_ISLAND_OUTLINE_TEST").ok()?.trim().to_ascii_lowercase().as_str() {
         "alpha"=>Some(false),
         "opaque"=>Some(true),
         _=>None,
@@ -918,13 +918,13 @@ impl Window {
     fn capture_targets(&self) -> capture::Targets {
         use capture::Target;
         [
-            Some(Target { hwnd: self.hwnd, name: "岛仔主窗口" }),
+            Some(Target { hwnd: self.hwnd, name: "灵动岛主窗口" }),
             match &self.layering {
-                Layering::Active(layered) => Some(Target { hwnd: layered.display(), name: "岛仔分层显示窗口" }),
+                Layering::Active(layered) => Some(Target { hwnd: layered.display(), name: "灵动岛分层显示窗口" }),
                 _ => None,
             },
-            self.crop.bridge.as_ref().map(|layer| Target { hwnd: layer.display(), name: "岛仔裁剪过渡窗口" }),
-            self.backdrop.as_ref().map(|backdrop| Target { hwnd: backdrop.hwnd(), name: "岛仔毛玻璃底板" }),
+            self.crop.bridge.as_ref().map(|layer| Target { hwnd: layer.display(), name: "灵动岛裁剪过渡窗口" }),
+            self.backdrop.as_ref().map(|backdrop| Target { hwnd: backdrop.hwnd(), name: "灵动岛毛玻璃底板" }),
         ]
     }
 
@@ -1040,7 +1040,7 @@ impl Window {
         attached
     }
 
-    /// 点击任务栏会把它提到岛仔上面，这里恢复输入窗口、分层画面和模糊底板的层级，不改变前台焦点。
+    /// 点击任务栏会把它提到灵动岛上面，这里恢复输入窗口、分层画面和模糊底板的层级，不改变前台焦点。
     pub fn keep_above_taskbar(&mut self,taskbar:isize) {
         let taskbar=HWND(taskbar as _);
         if crate::taskbar_lane::above(taskbar,self.hwnd) {self.raise_without_focus();}
@@ -1119,13 +1119,13 @@ impl Window {
             use eframe::glow::HasContext;
             unsafe{(gl.get_parameter_string(eframe::glow::VENDOR),gl.get_parameter_string(eframe::glow::RENDERER))}
         }).unwrap_or_default();
-        // 本机验证用：DAOZAI_OUTLINE_TEST=alpha 按 AMD 等路径处理；=opaque 再假装读回的画面没有透明通道。
+        // 本机验证用：DYNAMIC_ISLAND_OUTLINE_TEST=alpha 按 AMD 等路径处理；=opaque 再假装读回的画面没有透明通道。
         let opaque_surface=!direct_composition && (surface_needs_outline_clip(backend,&vendor,&renderer) || outline_test().is_some());
         if opaque_surface{glass_diagnostic(&format!("渲染兼容：{vendor} {renderer} {backend:?}，不直接信任系统透明合成，首帧前先按轮廓裁剪"));}
         // 收紧外框只走 OpenGL 前缓冲读回；GPU 材质的透明交换链不收紧。
         let crop=Crop{supported:cc.gl.is_some() && !opaque_surface && !direct_composition,gl:cc.gl.clone(),..Default::default()};
         watch_drag(hwnd,cc.egui_ctx.clone(),Arc::clone(&crop.drag_wake));
-        // 排障用：DAOZAI_LAYERED=0 不读回画面，直接走轮廓裁剪，用来区分内存问题出在读回还是图形后端本身。
+        // 排障用：DYNAMIC_ISLAND_LAYERED=0 不读回画面，直接走轮廓裁剪，用来区分内存问题出在读回还是图形后端本身。
         let layering=if direct_composition || layering_disabled() {Layering::Unavailable}
             else if backend==Some(eframe::wgpu::Backend::Dx12) {Layering::Starting(None)} else {Layering::Pending};
         if opaque_surface && layering_disabled() {glass_diagnostic("渲染兼容：排障开关已关闭分层窗口，按轮廓裁剪显示");}
@@ -1259,7 +1259,7 @@ impl Window {
         }
         if self.crop.bridge.is_none() {
             if let Ok(layered) = crate::layered::Layered::new() {
-                self.apply_capture_to_new_window(layered.display(), "岛仔裁剪过渡窗口");
+                self.apply_capture_to_new_window(layered.display(), "灵动岛裁剪过渡窗口");
                 self.crop.bridge = Some(layered);
             }
         }
@@ -1423,7 +1423,7 @@ impl Window {
         if matches!(self.layering,Layering::Starting(_) | Layering::Pending) {
             match crate::layered::Layered::new() {
                 Ok(mut layered)=>{
-                    let target = capture::Target { hwnd: layered.display(), name: "岛仔分层显示窗口" };
+                    let target = capture::Target { hwnd: layered.display(), name: "灵动岛分层显示窗口" };
                     self.apply_capture_to_new_window(target.hwnd, target.name);
                     let targets = self.capture_targets();
                     let hwnd = self.hwnd;
@@ -1456,7 +1456,7 @@ impl Window {
         let Layering::Active(layered)=&mut self.layering else {return Some(false)};
         let frame=if real {rgba} else {self.outline.apply(size,rgba)};
         match self.capture_exclusion.render(targets, None, || layered.present_readback(hwnd, size, frame, region)) {
-            // 切到分层窗口后，下一次 update 换回矩形区域（岛仔窗口本身已几乎不可见，只负责命中）。
+            // 切到分层窗口后，下一次 update 换回矩形区域（灵动岛窗口本身已几乎不可见，只负责命中）。
             Ok(result)=>{
                 if result.is_some() && self.outline.active == real {
                     self.outline.active = !real;
@@ -1580,7 +1580,7 @@ impl Window {
         let resident_key=resident_clip.filter(|_|!hold_startup && r.0<r.2 && r.1<r.3)
             .map(|shapes|glass_key(shapes,ppp));
         timings.hit=stage_elapsed();
-        // 分层窗口显示的是带真实透明通道的画面时，系统模糊同样能透出来（模糊底板紧贴在岛仔窗口下方，
+        // 分层窗口显示的是带真实透明通道的画面时，系统模糊同样能透出来（模糊底板紧贴在灵动岛窗口下方，
         // 分层显示窗口在上方）；只有轮廓裁剪或按轮廓补 alpha（内部不透明）时才关掉模糊。
         let layered_alpha=matches!(self.layering,Layering::Active(_)) && !self.outline.active;
         match glass.filter(|g|blur && !passive && !temporary_passthrough && !g.is_empty() && !self.blur_unavailable && self.crop.applied.is_none() && (!self.opaque_surface || layered_alpha) && compositor_blur_allowed()) {
@@ -1588,7 +1588,7 @@ impl Window {
                 if self.backdrop.is_none() {
                     match crate::composition::Backdrop::new() {
                         Ok(backdrop) => {
-                            self.apply_capture_to_new_window(backdrop.hwnd(), "岛仔毛玻璃底板");
+                            self.apply_capture_to_new_window(backdrop.hwnd(), "灵动岛毛玻璃底板");
                             glass_diagnostic("合成引擎模糊底板已创建");
                             self.backdrop = Some(backdrop);
                         }
@@ -1896,7 +1896,7 @@ mod tests {
                 let soft=(0..h).flat_map(|y|(0..w).map(move|x|(x,y))).filter(|&(x,y)|(1..255).contains(&alpha(x,y))).count();
                 assert!(soft>=80,"圆角和肩部要有抗锯齿过渡像素，实际 {soft}");
                 assert!(frame.chunks_exact(4).all(|p|p[0]<=p[3]&&p[1]<=p[3]&&p[2]<=p[3]),"必须是合法的预乘颜色");
-                // 切到分层窗口后不再用轮廓裁剪岛仔窗口本身。
+                // 切到分层窗口后不再用轮廓裁剪灵动岛窗口本身。
                 native.update((0.0,0.0,w as f32,h as f32),(80.0,0.0,240.0,60.0),None,Some(&shapes),true,1.0,false,false,None);
                 let region=CreateRectRgn(0,0,0,0);
                 if GetWindowRgn(hwnd,region).0!=0 {assert!(PtInRegion(region,10,150).as_bool(),"分层显示后窗口区域应回到矩形");}
@@ -2215,7 +2215,7 @@ mod tests {
                 SetWindowPos(bar.0,island.0,-10000,-10000,560,48,flags).unwrap();
                 assert!(native.yield_to_toolbar(|hwnd|hwnd==bar.0));
                 assert_eq!(at(20),bar.0,"共享工具栏应能接收点击");
-                assert_eq!(at(80),island.0,"未重叠部分仍能操作岛仔");
+                assert_eq!(at(80),island.0,"未重叠部分仍能操作灵动岛");
                 if let Layering::Active(display)=&mut native.layering {
                     display.sync(island.0,false);
                     assert_eq!(GetWindow(display.display(),GW_HWNDPREV).unwrap(),bar.0);
@@ -2443,8 +2443,8 @@ mod tests {
     fn hold_click_through_keeps_native_hit_ownership_until_mouse_up() {
         let _guard = NATIVE_STATE_LOCK.lock().unwrap_or_else(|error| error.into_inner());
         unsafe {
-            let external = std::env::var("DAOZAI_HOLD_TEST_UNDERLAY_PID").ok().map(|pid| {
-                let below = FindWindowW(windows::core::w!("BUTTON"), windows::core::w!("DaozaiHoldTestUnderlay")).unwrap();
+            let external = std::env::var("DYNAMIC_ISLAND_HOLD_TEST_UNDERLAY_PID").ok().map(|pid| {
+                let below = FindWindowW(windows::core::w!("BUTTON"), windows::core::w!("DynamicIslandHoldTestUnderlay")).unwrap();
                 let mut owner = 0;
                 GetWindowThreadProcessId(below, Some(&mut owner));
                 assert_eq!(owner, pid.parse::<u32>().unwrap());
@@ -2483,7 +2483,7 @@ mod tests {
                 set_mouse_passthrough_key(Some(MousePassthroughKey::default()));
                 assert_eq!(hit(), island, "开启开关本身不应改写点击目标");
 
-                assert!(!ClickThroughHold::sync(true, true), "已经开始的岛仔拖动继续归岛仔");
+                assert!(!ClickThroughHold::sync(true, true), "已经开始的灵动岛拖动继续归灵动岛");
                 assert_eq!(hit(), island);
                 ClickThroughHold::sync(false, false);
                 click_through_key_changed(VK_LMENU.0.into(), true);
@@ -2515,7 +2515,7 @@ mod tests {
                 click_through_key_changed(custom.virtual_key().into(), true);
                 assert_eq!(hit(), below);
                 set_mouse_passthrough_key(None);
-                assert_eq!(hit(), island, "关闭开关后应恢复岛仔命中");
+                assert_eq!(hit(), island, "关闭开关后应恢复灵动岛命中");
                 click_through_key_changed(custom.virtual_key().into(), true);
                 assert_eq!(hit(), island, "关闭后自定义键也不能穿透");
                 set_mouse_passthrough_key(Some(custom));

@@ -22,6 +22,9 @@ mod netease_timeline;
 #[path="netease_playback.rs"]
 mod netease_playback;
 #[cfg(windows)]
+#[path="play_queue.rs"]
+pub mod play_queue;
+#[cfg(windows)]
 #[path="bodian.rs"]
 pub(crate) mod bodian;
 #[cfg(windows)]
@@ -60,6 +63,10 @@ mod music_gaps;
 #[path="cover_search.rs"]
 mod cover_search;
 
+#[path="playback_mode.rs"]
+mod playback_mode;
+pub use playback_mode::{ModeChange,PlaybackModes,Repeat};
+
 #[path="seek_feedback.rs"]
 mod seek_feedback;
 use std::sync::{Arc, Mutex};
@@ -93,6 +100,7 @@ pub struct NowPlaying {
     pub playback_type: MediaKind,
     /// 当前播放器在 Windows 音量混合器中的音量与静音状态。
     pub volume: Option<(u32,bool)>,
+    pub modes: PlaybackModes,
 }
 
 impl NowPlaying {
@@ -265,7 +273,10 @@ impl ArtworkCache {
                 Some(media)
             }
             Ok(None)=>{self.apple_clock=Default::default();self.system=None;None}
-            Err(())=>self.system.as_ref().filter(|(_,at)|now.duration_since(*at)<=Duration::from_secs(2)).map(|(sample,_)|sample.media.clone()),
+            Err(())=>self.system.as_ref().filter(|(_,at)|now.duration_since(*at)<=Duration::from_secs(2)).map(|(sample,_)|{
+                // Briefly retain the song during a reload. Do not retain writable controls.
+                NowPlaying{modes:PlaybackModes::default(),..sample.media.clone()}
+            }),
         }
     }
     fn poll(&mut self,key:String,load:impl FnOnce()->Option<Vec<u8>>+Send+'static)->Option<Arc<eframe::egui::ColorImage>> {
@@ -470,6 +481,7 @@ fn choose_media(system:Option<NowPlaying>,native:Option<NowPlaying>)->Option<Now
             let newer=match (native.event_time_ms,system.event_time_ms){(Some(n),Some(s))=>Some(n>s),_=>None};
             let use_native=newer.unwrap_or(same && system.playing==native.playing);
             let mut media=if use_native{native.clone()}else{system.clone()};
+            if use_native {media.modes=system.modes.clone();}
             if same {
                 let fallback=if use_native{system}else{native};
                 if media.artist.is_empty(){media.artist=fallback.artist.clone();}
@@ -630,6 +642,10 @@ fn query_system(artwork:&mut ArtworkCache) -> Result<Option<SystemSample>,()> {
     music_log::player(&media.source);
     // 当前播放器正在重载时，不把暂停中的另一客户端当成用户切换了播放源。
     if session_rank(media,browser_audio)>0 && unreadable_previous{return Err(());}
+    if media.is_music() {
+        let previous=artwork.system.as_ref().map(|(sample,_)|&sample.media.modes);
+        media.modes=PlaybackModes::read(session,previous);
+    }
     let key=format!("{:?}",(&media.source,&media.title,&media.artist,&media.album));
     let apple=apple_music::is_source(&media.source);
     let guarded=artwork_player(&media.source);
@@ -804,7 +820,7 @@ fn read_session(session:&windows::Media::Control::GlobalSystemMediaTransportCont
     if !has_position{sampled_at=None;}
     if !normal_rate {raw_position=None;}
     let playback_type=match playback_type.map(|kind|kind.0){Some(1)=>MediaKind::Music,Some(2)=>MediaKind::Video,_=>MediaKind::Unknown};
-    let media=NowPlaying { title, artist, album, source, song_id:None, playing, position, sampled_at, event_time_ms, duration, artwork:None, playback_type, volume:None, projection_limit:None };
+    let media=NowPlaying { title, artist, album, source, song_id:None, playing, position, sampled_at, event_time_ms, duration, artwork:None, playback_type, volume:None, modes:PlaybackModes::default(), projection_limit:None };
     Some(SystemSample{media,raw_position})
 }
 
@@ -822,17 +838,21 @@ pub enum Transport {
     Seek(f64),
     SetVolume(u32),
     SetMute(bool),
+    PlaybackMode(ModeChange),
 }
 
 type ControlRequest=(Transport,String,std::time::Instant,Option<std::sync::mpsc::SyncSender<bool>>,Option<Box<seek_feedback::Watch>>);
 pub struct ControlWorker {
-    requests:std::sync::mpsc::SyncSender<ControlRequest>,
+    pending: Arc<Mutex<Vec<ControlRequest>>>,
+    wake: std::sync::mpsc::SyncSender<()>,
     seek_generation:Arc<std::sync::atomic::AtomicU64>,
+    mode_generation:Arc<std::sync::atomic::AtomicU64>,
 }
 impl ControlWorker {
     pub fn start(ctx:eframe::egui::Context)->Option<Self>{
         Self::start_handler(ctx,|command,source,watch|match command{
             Transport::Seek(seconds)=>seek_checked(seconds,source,watch),
+            Transport::PlaybackMode(change)=>watch.is_some_and(|w| w.change_mode(change,source)),
             Transport::SetVolume(percent)=>crate::music_volume::set_volume(source,percent),
             Transport::SetMute(muted)=>crate::music_volume::set_mute(source,muted),
             _=>{control(command,source);true}
@@ -843,40 +863,74 @@ impl ControlWorker {
         Self::start_handler(ctx,move|command,source,_|handle(command,source))
     }
     fn start_handler(ctx:eframe::egui::Context,handle:impl Fn(Transport,&str,Option<&seek_feedback::Watch>)->bool+Send+'static)->Option<Self>{
-        let (requests,rx)=std::sync::mpsc::sync_channel::<ControlRequest>(8);
+        let pending = Arc::new(Mutex::new(Vec::<ControlRequest>::with_capacity(8)));
+        let queue = pending.clone();
+        let (wake, rx) = std::sync::mpsc::sync_channel::<()>(1);
         crate::resources::CONTROL.spawn(move||{
             let _apartment=init_winrt();
-            while let Ok(first)=rx.recv(){
+            let mut batch = Vec::with_capacity(8);
+            while rx.recv().is_ok() {
+                // The producer holds this lock only to replace or append a command.
+                // Never hold it across a player or Windows mixer call.
+                std::mem::swap(&mut batch, &mut *queue.lock().unwrap_or_else(|e| e.into_inner()));
                 // 拖动进度条会连续排入多次跳转；QQ 音乐的跳转要遍历播放器界面并等待回读，只执行同一播放器的最后一次。
-                let mut batch=vec![first];
-                while let Ok(next)=rx.try_recv(){batch.push(next);}
-                let mut batch=batch.into_iter().peekable();
+                let mut batch=batch.drain(..).peekable();
                 while let Some((command,source,created,result,watch))=batch.next(){
                     let superseded=batch.peek().is_some_and(|next|next.1==source && matches!((command,next.0),
-                        (Transport::Seek(_),Transport::Seek(_)) | (Transport::SetVolume(_),Transport::SetVolume(_))));
+                        (Transport::Seek(_),Transport::Seek(_))));
                     let success=if superseded {false}
                         else if created.elapsed()>Duration::from_secs(5){crate::resources::CONTROL_DROPPED.fetch_add(1,std::sync::atomic::Ordering::Relaxed);false}
-                        else if watch.as_ref().is_some_and(|w|!w.current()) {false}
+                        else if watch.as_ref().is_some_and(|w|match command {
+                            Transport::PlaybackMode(change)=>!w.mode_current(change),
+                            _=>!w.current(),
+                        }) {false}
                         else{handle(command,&source,watch.as_deref())};
                     if let Some(tx)=result{let _=tx.try_send(success);ctx.request_repaint();}
                 }
             }
         })?;
-        Some(Self{requests,seek_generation:Arc::new(std::sync::atomic::AtomicU64::new(0))})
+        Some(Self{pending,wake,seek_generation:Default::default(),mode_generation:Default::default()})
     }
     pub fn submit_for_media(&self,command:Transport,view:&NowPlaying,clock:Shared)->Result<Option<std::sync::mpsc::Receiver<bool>>,()>{
-        let watch=if matches!(command,Transport::Seek(_)) {
-            let token=self.seek_generation.fetch_add(1,std::sync::atomic::Ordering::AcqRel).wrapping_add(1);
-            Some(Box::new(seek_feedback::Watch::new(view,clock,self.seek_generation.clone(),token)))
-        } else {None};
+        let generation=match command {
+            Transport::Seek(_)=>Some(&self.seek_generation),
+            Transport::PlaybackMode(change) if view.is_music() && view.modes.allows(change)=>Some(&self.mode_generation),
+            Transport::PlaybackMode(_)=>return Err(()),
+            _=>None,
+        };
+        let watch=generation.map(|generation|{
+            let token=generation.fetch_add(1,std::sync::atomic::Ordering::AcqRel).wrapping_add(1);
+            Box::new(seek_feedback::Watch::new(view,clock,generation.clone(),token))
+        });
         self.enqueue(command,view.source.clone(),watch)
     }
     pub fn submit(&self,command:Transport,source:String)->Result<Option<std::sync::mpsc::Receiver<bool>>,()>{
+        if matches!(command,Transport::PlaybackMode(_)){return Err(());}
         self.enqueue(command,source,None)
     }
     fn enqueue(&self,command:Transport,source:String,watch:Option<Box<seek_feedback::Watch>>)->Result<Option<std::sync::mpsc::Receiver<bool>>,()>{
-        let (result,receiver)=if matches!(command,Transport::Seek(_)|Transport::SetVolume(_)|Transport::SetMute(_)){let (tx,rx)=std::sync::mpsc::sync_channel(1);(Some(tx),Some(rx))}else{(None,None)};
-        self.requests.try_send((command,source,std::time::Instant::now(),result,watch)).map_err(|_|{crate::resources::CONTROL_DROPPED.fetch_add(1,std::sync::atomic::Ordering::Relaxed);})?;
+        let (result,receiver)=if matches!(command,Transport::Seek(_)|Transport::SetVolume(_)|Transport::SetMute(_)|Transport::PlaybackMode(_)){let (tx,rx)=std::sync::mpsc::sync_channel(1);(Some(tx),Some(rx))}else{(None,None)};
+        let request = (command, source, std::time::Instant::now(), result, watch);
+        let mut queue = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        // Merge adjacent positions *before* the capacity check. The last
+        // position survives a slow mixer, without overtaking mute, track
+        // changes or a request for a different player.
+        if let Some(tail) = queue.last_mut() {
+            if matches!((tail.0, command), (Transport::SetVolume(_), Transport::SetVolume(_)))
+                && tail.1 == request.1
+            {
+                let old = std::mem::replace(tail, request);
+                if let Some(tx) = old.3 { let _ = tx.try_send(false); }
+                return Ok(receiver);
+            }
+        }
+        // One notification per non-empty batch. The worker takes the whole
+        // batch under this lock, so the wake cannot race ahead of the push.
+        if queue.len() >= 8 || queue.is_empty() && self.wake.try_send(()).is_err() {
+            crate::resources::CONTROL_DROPPED.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
+            return Err(());
+        }
+        queue.push(request);
         Ok(receiver)
     }
 }
@@ -884,6 +938,7 @@ impl ControlWorker {
 /// 控制当前媒体会话（播放/暂停、上一首、下一首）。
 #[cfg(windows)]
 pub fn control(cmd: Transport,source:&str) {
+    if let Transport::PlaybackMode(_)=cmd {return;} // Requires an exact sampled session.
     if let Transport::SetVolume(percent)=cmd {crate::music_volume::set_volume(source,percent);return;}
     if let Transport::SetMute(muted)=cmd {crate::music_volume::set_mute(source,muted);return;}
     if let Transport::Seek(seconds)=cmd {let _=seek(seconds,source);return;}
@@ -902,7 +957,7 @@ pub fn control(cmd: Transport,source:&str) {
         Transport::Next => session.TrySkipNextAsync(),
         Transport::Prev => session.TrySkipPreviousAsync(),
         Transport::Seek(secs) => session.TryChangePlaybackPositionAsync((secs.max(0.0) * 10_000_000.0) as i64),
-        Transport::SetVolume(_)|Transport::SetMute(_)=>unreachable!(),
+        Transport::SetVolume(_)|Transport::SetMute(_)|Transport::PlaybackMode(_)=>unreachable!(),
     });
 }
 
@@ -1326,7 +1381,7 @@ fn start_poller(state:Shared,ctx:eframe::egui::Context,on:bool,initial:Sources)-
             if !active.load(std::sync::atomic::Ordering::Acquire)
                 || !Arc::ptr_eq(&artwork.sources,&source_pref.lock().unwrap_or_else(|e|e.into_inner())) {continue;}
             #[cfg(windows)]
-            let native=netease.poll().into_iter().chain(bodian.poll()).chain(kuwo.poll()).min_by_key(media_rank);
+            let native=netease.poll_aligned(system.as_ref()).into_iter().chain(bodian.poll()).chain(kuwo.poll()).min_by_key(media_rank);
             #[cfg(windows)]
             let native_pending=netease.pending();
             #[cfg(not(windows))]
@@ -1359,7 +1414,7 @@ fn start_poller(state:Shared,ctx:eframe::egui::Context,on:bool,initial:Sources)-
             }
             if let Ok(mut cur) = state.lock() {
                 let changed=cur.title!=np.title || cur.artist!=np.artist || cur.album!=np.album || cur.playing!=np.playing
-                    || cur.source!=np.source || cur.song_id!=np.song_id || cur.duration!=np.duration || cur.volume!=np.volume
+                    || cur.source!=np.source || cur.song_id!=np.song_id || cur.duration!=np.duration || cur.volume!=np.volume || cur.modes!=np.modes
                     || cur.sampled_at.is_some()!=np.sampled_at.is_some()
                     || cur.artwork.as_ref().zip(np.artwork.as_ref()).map_or(cur.artwork.is_some()!=np.artwork.is_some(),|(old,new)|!Arc::ptr_eq(old,new));
                 *cur = np;
@@ -1478,6 +1533,45 @@ mod tests {
         let outcomes:Vec<_>=results.iter().map(|rx|rx.recv_timeout(Duration::from_secs(2)).unwrap()).collect();
         assert_eq!(outcomes,[false,true,true,true]);
         assert_eq!(*handled.lock().unwrap(),vec![(Transport::Toggle,"QQMusic.exe".into()),(Transport::SetVolume(20),"QQMusic.exe".into()),(Transport::SetVolume(30),"cloudmusic.exe".into()),(Transport::SetMute(true),"QQMusic.exe".into())]);
+    }
+
+    #[test]
+    fn music_volume_drag_keeps_the_last_value_before_the_queue_can_overflow() {
+        let _serial = CONTROL_TESTS.lock().unwrap_or_else(|e|e.into_inner());
+        wait_lane_idle(&crate::resources::CONTROL);
+        let (entered, started) = std::sync::mpsc::channel();
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let handled = Arc::new(Mutex::new(Vec::new()));
+        let log = handled.clone();
+        let worker = ControlWorker::start_with(eframe::egui::Context::default(), move |command, source| {
+            if command == Transport::SetVolume(5) {
+                let _ = entered.send(());
+                let _ = wait.recv_timeout(Duration::from_secs(3));
+            }
+            log.lock().unwrap().push((command, source.to_string()));
+            true
+        }).unwrap();
+        let source = "cloudmusic.exe".to_string();
+        let first = worker.submit(Transport::SetVolume(5), source.clone()).unwrap().unwrap();
+        started.recv_timeout(Duration::from_secs(2)).unwrap();
+        let mut tail = None;
+        for i in 0..1000 {
+            let amount = if i == 999 { 37 } else { i % 101 };
+            tail = worker.submit(Transport::SetVolume(amount), source.clone())
+                .expect("intermediate volume must not fill the transport queue");
+        }
+        let mute = worker.submit(Transport::SetMute(true), source.clone()).unwrap().unwrap();
+        let later = worker.submit(Transport::SetVolume(71), source.clone()).unwrap().unwrap();
+        drop(release);
+        for rx in [first, tail.unwrap(), mute, later] {
+            assert_eq!(rx.recv_timeout(Duration::from_secs(2)), Ok(true));
+        }
+        assert_eq!(*handled.lock().unwrap(), vec![
+            (Transport::SetVolume(5), source.clone()),
+            (Transport::SetVolume(37), source.clone()),
+            (Transport::SetMute(true), source.clone()),
+            (Transport::SetVolume(71), source),
+        ]);
     }
 
     #[test]
@@ -1976,7 +2070,7 @@ mod tests {
     fn media_kind_checks_video_type_before_song_metadata(){
         let mut np=NowPlaying{title:"Video title".into(),artist:"Video author".into(),playback_type:MediaKind::Video,..Default::default()};
         assert_eq!(np.kind(),MediaKind::Video);
-        np.playback_type=MediaKind::Music;np.title="小唐的Token的抖音 - 抖音".into();
+        np.playback_type=MediaKind::Music;np.title="示例账号的抖音 - 抖音".into();
         assert_eq!(np.kind(),MediaKind::Video,"浏览器错误上报音乐类型时仍应识别明确的视频标题");
         np.title="Movie - YouTube".into();assert_eq!(np.kind(),MediaKind::Video);
         np.title="阿拉斯加海湾".into();np.artist="蓝心羽".into();assert!(np.is_music());
@@ -2075,7 +2169,7 @@ mod tests {
         std::thread::sleep(Duration::from_secs(2));
         let first=state.lock().unwrap().clone();
         assert!(first.is_music() && first.playing,"请先播放音乐");
-        let expected=std::env::var("DAOZAI_EXPECT_SOURCE").expect("请指定实测客户端").to_lowercase();
+        let expected=std::env::var("DYNAMIC_ISLAND_EXPECT_SOURCE").expect("请指定实测客户端").to_lowercase();
         assert!(first.source.to_lowercase().contains(&expected),"正在播放的客户端不符：{}",first.source);
         for _ in 0..4 {
             control(Transport::Next,&first.source);
@@ -2117,18 +2211,18 @@ mod tests {
     #[test]
     #[ignore="按指定来源发送一次播放控制，仅用于本机验收"]
     fn live_client_transport(){
-        let source=std::env::var("DAOZAI_CONTROL_SOURCE").unwrap();
-        let cmd=match std::env::var("DAOZAI_CONTROL").unwrap().as_str(){"next"=>Transport::Next,"prev"=>Transport::Prev,"toggle"=>Transport::Toggle,_=>panic!("未知控制")};
+        let source=std::env::var("DYNAMIC_ISLAND_CONTROL_SOURCE").unwrap();
+        let cmd=match std::env::var("DYNAMIC_ISLAND_CONTROL").unwrap().as_str(){"next"=>Transport::Next,"prev"=>Transport::Prev,"toggle"=>Transport::Toggle,_=>panic!("未知控制")};
         control(cmd,&source);
     }
 
     #[cfg(windows)]
     #[test]
-    #[ignore="真实客户端进度跳转验收；结束后恢复位置，需要 DAOZAI_CONTROL_SOURCE"]
+    #[ignore="真实客户端进度跳转验收；结束后恢复位置，需要 DYNAMIC_ISLAND_CONTROL_SOURCE"]
     fn live_client_seek(){
         use windows::Win32::{Foundation::POINT,UI::WindowsAndMessaging::{GetCursorPos,GetForegroundWindow}};
         let _apartment=init_winrt();
-        let source=std::env::var("DAOZAI_CONTROL_SOURCE").unwrap();
+        let source=std::env::var("DYNAMIC_ISLAND_CONTROL_SOURCE").unwrap();
         let manager=media_result(windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager::RequestAsync).unwrap();
         let snapshot=||{
             let mut rows=Vec::new();
@@ -2205,7 +2299,7 @@ mod tests {
     #[ignore="暂停指定客户端之外的系统媒体会话，隔离本机播放验收"]
     fn live_pause_other_clients(){
         let _apartment=init_winrt();
-        let keep=std::env::var("DAOZAI_CONTROL_SOURCE").unwrap();
+        let keep=std::env::var("DYNAMIC_ISLAND_CONTROL_SOURCE").unwrap();
         let manager=media_result(windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager::RequestAsync).unwrap();
         for session in manager.GetSessions().unwrap() {
             let source=session.SourceAppUserModelId().unwrap().to_string();
@@ -2237,7 +2331,7 @@ mod tests {
         println!("歌曲={} 歌手={} 曲长={} 进度={} 播放={} 读取耗时={:?}",first.title,first.artist,first.duration,first.position,first.playing,start.elapsed());
         assert!(first.source.eq_ignore_ascii_case("kugou") && first.is_music());
         assert!(first.duration>0.0 && first.position<=first.duration);
-        if let Ok(expected)=std::env::var("DAOZAI_EXPECT_DURATION"){assert!((first.duration-expected.parse::<f64>().unwrap()).abs()<1.0);}
+        if let Ok(expected)=std::env::var("DYNAMIC_ISLAND_EXPECT_DURATION"){assert!((first.duration-expected.parse::<f64>().unwrap()).abs()<1.0);}
         std::thread::sleep(Duration::from_secs(3));
         let next=query(&mut cache).unwrap();assert_eq!(next.title,first.title);
         assert_eq!(next.duration,first.duration);
@@ -2299,9 +2393,9 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    #[ignore="需要指定 DAOZAI_EXPECT_SOURCE，并在本机播放该客户端的音乐"]
+    #[ignore="需要指定 DYNAMIC_ISLAND_EXPECT_SOURCE，并在本机播放该客户端的音乐"]
     fn live_music_client_cover_lyrics_and_progress(){
-        let expected=std::env::var("DAOZAI_EXPECT_SOURCE").expect("请指定实测客户端").to_lowercase();
+        let expected=std::env::var("DYNAMIC_ISLAND_EXPECT_SOURCE").expect("请指定实测客户端").to_lowercase();
         let state=shared();let _poller=spawn_poller(state.clone(),eframe::egui::Context::default());
         let start=std::time::Instant::now();
         let first=loop{
@@ -2327,7 +2421,7 @@ mod tests {
     #[test]
     #[ignore="验证指定实际客户端的切歌、暂停和恢复，不依赖在线歌词服务"]
     fn live_playback_switch_pause_progress(){
-        let expected=std::env::var("DAOZAI_EXPECT_SOURCE").unwrap().to_lowercase();
+        let expected=std::env::var("DYNAMIC_ISLAND_EXPECT_SOURCE").unwrap().to_lowercase();
         let state=shared();let _poller=spawn_poller(state.clone(),eframe::egui::Context::default());
         let wait=|predicate:&dyn Fn(&NowPlaying)->bool|{
             let start=std::time::Instant::now();loop {
@@ -2353,7 +2447,7 @@ mod tests {
     #[test]
     #[ignore="在隔离测试目录读取当前 Apple Music 会话，按正常流程查词，不控制播放器"]
     fn live_apple_lyrics_latency() {
-        assert!(std::env::var_os("DAOZAI_DATA_DIR").is_some());
+        assert!(std::env::var_os("DYNAMIC_ISLAND_DATA_DIR").is_some());
         let _apartment=init_winrt();
         let mut cache=ArtworkCache::default();
         let Some(m)=query(&mut cache).filter(|m|apple_music::is_source(&m.source) &&
@@ -2421,7 +2515,7 @@ mod tests {
         println!("当前媒体：{} / {}；来源 {}；类型 {:?}",np.title,np.artist,np.source,np.kind());
         let cover=np.artwork.expect("当前媒体会话没有可读封面");
         println!("系统封面尺寸：{}×{}",cover.size[0],cover.size[1]);
-        if let Ok(path)=std::env::var("DAOZAI_ARTWORK_PROBE") {
+        if let Ok(path)=std::env::var("DYNAMIC_ISLAND_ARTWORK_PROBE") {
             let pixels:Vec<u8>=cover.pixels.iter().flat_map(|p|p.to_srgba_unmultiplied()).collect();
             image::save_buffer(path,&pixels,cover.size[0] as u32,cover.size[1] as u32,image::ColorType::Rgba8).unwrap();
         }

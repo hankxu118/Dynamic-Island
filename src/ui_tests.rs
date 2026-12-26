@@ -34,7 +34,7 @@ impl H {
     }
     /// `seed` 里的文件先复制进测试数据目录，用来按某份真实设置复现画面。
     fn with_data(seed: Option<&std::path::Path>) -> Self {
-        let dir = std::env::temp_dir().join(format!("daozai-test-{}-{}", std::process::id(), rand_id()));
+        let dir = std::env::temp_dir().join(format!("dynamic-island-test-{}-{}", std::process::id(), rand_id()));
         if let Some(seed) = seed {
             std::fs::create_dir_all(&dir).unwrap();
             for entry in std::fs::read_dir(seed).unwrap().flatten() {
@@ -43,7 +43,7 @@ impl H {
                 }
             }
         }
-        std::env::set_var("DAOZAI_DATA_DIR", &dir);
+        std::env::set_var("DYNAMIC_ISLAND_DATA_DIR", &dir);
         let ctx = egui::Context::default();
         let app = App::new(&ctx, Options { fetch_lyrics: false });
         Self {

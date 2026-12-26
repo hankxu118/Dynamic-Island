@@ -46,7 +46,7 @@ pub const TASKBAR_LIGHT: Palette = Palette { glass_chrome: false, ..GLASS_LIGHT_
 /// 毛玻璃·深：保持黑底白字，只把灰色文字提亮、卡片底调透，适配更通透的深色玻璃。
 pub const GLASS_DARK: Palette = Palette { paper: [0, 0, 0], ink: [255, 255, 255], accent: None, dark_alpha: 0.5, lift: 0.6, darken: 1.0, chip: 1.0, glass_chrome: false };
 
-/// 单色图标纹理（白色图形 + 透明度，如 AI 厂商标识）：和文字一样参与换色。
+/// 单色图标纹理（白色图形 + 透明度）：和文字一样参与换色。
 /// 其余纹理（专辑封面、应用图标、文件预览）保持原样。
 fn monochrome() -> &'static std::sync::Mutex<std::collections::HashSet<egui::TextureId>> {
     static SET: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<egui::TextureId>>> = std::sync::OnceLock::new();
@@ -67,15 +67,15 @@ fn is_monochrome(id: egui::TextureId) -> bool {
     monochrome().lock().unwrap_or_else(|e| e.into_inner()).contains(&id)
 }
 
-/// 岛仔自己的主题蓝（按钮、进度、饮水等）。只有这几种蓝会换成皮肤的主题色；
-/// 用户为 AI 账号等选的品牌色一律保留色相。
+/// 灵动岛自己的主题蓝（按钮、进度等）。只有这几种蓝会换成皮肤的主题色；
+/// 专辑和播放器图标的品牌色保留原有色相。
 fn theme_blue(c: [f32; 3]) -> Option<bool> {
     let near = |t: eframe::egui::Color32| {
         let d = |a: f32, b: u8| (a * 255.0 - b as f32).abs();
         d(c[0], t.r()) <= 10.0 && d(c[1], t.g()) <= 10.0 && d(c[2], t.b()) <= 10.0
     };
     use eframe::egui::Color32 as C;
-    // 界面里实际用到的蓝：按钮、选中态、链接、进度、饮水；不含 AI 账号可选的品牌蓝。
+    // 界面里实际用到的蓝：按钮、选中态、链接、进度。
     const BRIGHT: [C; 8] = [crate::theme::BLUE, crate::theme::CYAN, C::from_rgb(82, 162, 255), C::from_rgb(10, 132, 255), C::from_rgb(70, 150, 255), C::from_rgb(64, 156, 255), C::from_rgb(86, 204, 242), C::from_rgb(77, 192, 242)];
     const DEEP: [C; 4] = [crate::theme::BLUE_DEEP, crate::theme::WATER_TRACK, C::from_rgb(45, 105, 165), C::from_rgb(28, 65, 100)];
     if BRIGHT.iter().any(|t| near(*t)) {
@@ -247,7 +247,7 @@ struct Toned { pass: u64, spans: Vec<(egui::LayerId, usize, usize, Tone)> }
 fn toned_id() -> egui::Id { egui::Id::new("skin-paint-toned") }
 
 /// 把 `from` 起到当前为止画在 `layer` 上的图形登记为自带配色：换肤时改用 `tone`，
-/// 不走通用的「彩色逐步加深」。用于天气图标这类本身就有浅色版配色的插画式图形。
+/// 不走通用的「彩色逐步加深」。用于本身就有浅色版配色的插画式图形。
 pub fn tone_since(ctx: &egui::Context, layer: egui::LayerId, from: usize, tone: Tone) {
     let to = shape_count(ctx, layer);
     if to <= from { return; }

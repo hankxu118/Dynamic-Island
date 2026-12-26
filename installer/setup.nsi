@@ -33,7 +33,7 @@ VIAddVersionKey /LANG=2052 "ProductName" "${APP_NAME}"
 VIAddVersionKey /LANG=2052 "FileDescription" "${APP_NAME}安装程序"
   VIAddVersionKey /LANG=2052 "ProductVersion" "${APP_VERSION}"
 VIAddVersionKey /LANG=2052 "FileVersion" "${APP_VERSION}"
-VIAddVersionKey /LANG=2052 "LegalCopyright" "岛仔贡献者"
+VIAddVersionKey /LANG=2052 "LegalCopyright" "Dynamic Island contributors"
 !define MUI_ICON "${PROJECT_DIR}\assets\${ICON_FILE}"
 !define MUI_UNICON "${PROJECT_DIR}\assets\${ICON_FILE}"
 !define MUI_ABORTWARNING
@@ -54,7 +54,7 @@ Page custom InstallPage InstallPageLeave
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "SimpChinese"
-BrandingText "${APP_NAME} · Daozai"
+BrandingText "${APP_NAME} · DynamicIsland"
 SetFont "Microsoft YaHei UI" 9
 
 Function .onInit
@@ -161,7 +161,7 @@ Function CheckFolderPath
 FunctionEnd
 
 ; 选中的文件夹里已有别的东西（又不是应用自己的）时，在其中新建 应用子文件夹，
-; 避免把整个共享文件夹登记成岛仔的安装位置（软件管家会把整个文件夹的大小算到岛仔头上）。
+; 避免把整个共享文件夹登记成灵动岛的安装位置（软件管家会把整个文件夹的大小算到灵动岛头上）。
 ; 文件夹本身与应用同名、里面已有程序（原地升级）、不存在或为空（用户特意准备的）时原样使用。
 Function EnsureOwnFolder
   Call CheckFolderPath
@@ -244,8 +244,8 @@ FunctionEnd
 !macro ClosedCheck Prefix
 Function ${Prefix}CheckClosed
   retry:
-    ; The 2.x builds share music preferences. Do not install over a running classic instance.
-    System::Call 'kernel32::OpenMutexW(i 0x100000, i 0, w "Local\Daozai.SingleInstance") p .r0'
+    ; Check the current music instance before writing its executable.
+    System::Call 'kernel32::OpenMutexW(i 0x100000, i 0, w "Local\DynamicIsland.SingleInstance") p .r0'
   ${If} $0 != 0
     System::Call 'kernel32::CloseHandle(p r0)'
     MessageBox MB_RETRYCANCEL|MB_ICONINFORMATION "${EXIT_HINT}" /SD IDCANCEL IDRETRY retry
@@ -305,7 +305,7 @@ Section "安装"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "QuietUninstallString" '"$INSTDIR\Uninstall.exe" /S'
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoRepair" 1
-  ; 登记岛仔自己文件的大小（KB），软件管家就不会去统计整个安装文件夹。
+  ; 登记灵动岛自己文件的大小（KB），软件管家就不会去统计整个安装文件夹。
   ${GetSize} "$INSTDIR" "/M=${PROGRAM} /S=0K /G=0" $0 $1 $2
   ${GetSize} "$INSTDIR" "/M=Uninstall.exe /S=0K /G=0" $3 $1 $2
   IntOp $0 $0 + $3

@@ -217,7 +217,7 @@ impl super::Device {
             counters: Default::default(),
             upload_buffers: Default::default(),
             // 允许在有问题的机器上用同一个程序做对照。
-            reuse_upload_buffers: std::env::var_os("DAOZAI_DX12_UPLOAD_REUSE").as_deref()
+            reuse_upload_buffers: std::env::var_os("DYNAMIC_ISLAND_DX12_UPLOAD_REUSE").as_deref()
                 != Some(ffi::OsStr::new("0")),
         })
     }

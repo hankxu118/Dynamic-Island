@@ -30,7 +30,7 @@ impl Cache {
         let (tx, requests) = mpsc::sync_channel::<PathBuf>(8);
         let (results, rx) = mpsc::sync_channel(8);
         std::thread::Builder::new()
-            .name("daozai-thumbnails".into())
+            .name("dynamic-island-thumbnails".into())
             .spawn(move || {
                 #[cfg(windows)]
                 let initialized = unsafe {

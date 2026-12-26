@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-const DIAGNOSTIC_VERSION: &str = daozai::APP_VERSION;
+const DIAGNOSTIC_VERSION: &str = dynamic_island::APP_VERSION;
 
 fn write_report(directory: &Path, title: &str, details: &str) -> std::io::Result<PathBuf> {
     std::fs::create_dir_all(directory)?;
@@ -11,7 +11,7 @@ fn write_report(directory: &Path, title: &str, details: &str) -> std::io::Result
         .duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
     std::fs::write(&path, format!(
         "{} {}\n系统：{} / {}\n时间（Unix 秒）：{timestamp}\n{title}\n{details}\n",
-        daozai::APP_NAME, DIAGNOSTIC_VERSION, std::env::consts::OS, std::env::consts::ARCH,
+        dynamic_island::APP_NAME, DIAGNOSTIC_VERSION, std::env::consts::OS, std::env::consts::ARCH,
     ))?;
     Ok(path)
 }
@@ -26,14 +26,14 @@ fn message(directory: &Path, title: &str, details: &str) -> String {
 #[cfg(any(windows, test))]
 fn wait_for_dialog(timeout: std::time::Duration, show: impl FnOnce() + Send + 'static) -> bool {
     let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::Builder::new().name("daozai-error-dialog".into()).spawn(move || {
+    std::thread::Builder::new().name("dynamic-island-error-dialog".into()).spawn(move || {
         show();
         let _ = tx.send(());
     }).is_ok() && rx.recv_timeout(timeout).is_ok()
 }
 
 pub fn report(title: &str, details: &str) {
-    let text = message(&daozai::model::config_dir().join("diagnostics"), title, details);
+    let text = message(&dynamic_island::model::config_dir().join("diagnostics"), title, details);
     #[cfg(windows)]
     {
         use windows::core::{w, PCWSTR};
@@ -54,10 +54,10 @@ pub fn report(title: &str, details: &str) {
 
 /// 仅记录最近一次启动停留的阶段，不记录账号或用户内容。
 pub fn startup(stage:&str) {
-    let directory=daozai::model::config_dir().join("diagnostics");
+    let directory=dynamic_island::model::config_dir().join("diagnostics");
     if std::fs::create_dir_all(&directory).is_ok() {
         let _=std::fs::write(directory.join("last-startup.log"),format!(
-            "{} {}\n进程：{}\n启动阶段：{stage}\n",daozai::APP_NAME,DIAGNOSTIC_VERSION,std::process::id()));
+            "{} {}\n进程：{}\n启动阶段：{stage}\n",dynamic_island::APP_NAME,DIAGNOSTIC_VERSION,std::process::id()));
     }
 }
 
@@ -73,7 +73,7 @@ pub fn graphics(cc:&eframe::CreationContext<'_>) {
     else if let Some(state)=&cc.wgpu_render_state {
         let info=state.adapter.get_info();format!("渲染器：{}\n图形后端：{:?}\n设备类型：{:?}\n",info.name,info.backend,info.device_type)
     }else{return;};
-    let directory=daozai::model::config_dir().join("diagnostics");
+    let directory=dynamic_island::model::config_dir().join("diagnostics");
     if std::fs::create_dir_all(&directory).is_ok(){let _=std::fs::write(directory.join("last-graphics.log"),&details);}
     let _ = GRAPHICS.set(details);
 }
@@ -81,7 +81,7 @@ pub fn graphics(cc:&eframe::CreationContext<'_>) {
 static GRAPHICS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 static STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
-fn diagnostics_dir() -> PathBuf { daozai::model::config_dir().join("diagnostics") }
+fn diagnostics_dir() -> PathBuf { dynamic_island::model::config_dir().join("diagnostics") }
 
 /// 自动重启的频率限制：本次至少运行 30 秒（避免启动即崩的死循环），且一小时内最多 3 次。
 fn restart_allowed(history: &str, now: u64, uptime: std::time::Duration) -> bool {
@@ -94,7 +94,7 @@ fn within_quota(history:&str,now:u64)->bool {
     recent < 3
 }
 
-/// 启动一个新的岛仔：它会先等当前进程退出，再走正常的单实例启动流程。
+/// 启动一个新的灵动岛：它会先等当前进程退出，再走正常的单实例启动流程。
 pub fn spawn_replacement() -> bool {
     spawn_replacement_with_args(&[])
 }
@@ -102,7 +102,7 @@ pub fn spawn_replacement() -> bool {
 pub fn spawn_replacement_with_args(args: &[&str]) -> bool {
     let Ok(exe) = std::env::current_exe() else { return false };
     let mut command = std::process::Command::new(exe);
-    command.arg("--restart-after").arg(std::process::id().to_string()).args(args).env_remove("DAOZAI_TEST_CRASH");
+    command.arg("--restart-after").arg(std::process::id().to_string()).args(args).env_remove("DYNAMIC_ISLAND_TEST_CRASH");
     if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(PathBuf::from)) { command.current_dir(dir); }
     command.spawn().is_ok()
 }
@@ -148,7 +148,7 @@ pub fn note_renderer_restart(reason: &str) {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
     let uptime = STARTED.get().map(|at| at.elapsed().as_secs()).unwrap_or(0);
     let reason: String = reason.chars().filter(|c| !c.is_control()).take(160).collect();
-    daozai::resources::append_log(&diagnostics_dir(), "auto-restart", &format!("{now} 运行 {uptime} 秒后{reason}，已自动重启"));
+    dynamic_island::resources::append_log(&diagnostics_dir(), "auto-restart", &format!("{now} 运行 {uptime} 秒后{reason}，已自动重启"));
 }
 
 /// 换屏后为换用显卡而重启，10 分钟内最多一次：新显卡用不了时不会反复重启。
@@ -182,7 +182,7 @@ fn wgpu_out_of_memory(location: &str, message: &str) -> bool {
     })
 }
 
-/// 自动重启的新进程：等上一个岛仔退出（最多 15 秒）再继续，避免单实例检查把自己挡住。
+/// 自动重启的新进程：等上一个灵动岛退出（最多 15 秒）再继续，避免单实例检查把自己挡住。
 pub fn wait_for_previous_instance() {
     let mut args = std::env::args();
     while let Some(arg) = args.next() {
@@ -230,11 +230,11 @@ mod native_crash {
         let code = record.ExceptionCode.0 as u32;
         let (module, offset) = module_at(record.ExceptionAddress as usize);
         let uptime = super::STARTED.get().map(|at| at.elapsed().as_secs()).unwrap_or(0);
-        let gl_driver = daozai::renderer::is_gl_driver(&module);
-        let renderer = if daozai::renderer::compat_active() { "兼容渲染（Direct3D 12）" } else { "OpenGL" };
+        let gl_driver = dynamic_island::renderer::is_gl_driver(&module);
+        let renderer = if dynamic_island::renderer::compat_active() { "兼容渲染（Direct3D 12）" } else { "OpenGL" };
         let mut details = format!("异常代码：{code:#010x}\n崩溃模块：{module}\n模块内偏移：{offset:#x}\n已运行：{uptime} 秒\n渲染方式：{renderer}\n");
-        if gl_driver && !daozai::renderer::compat_active() {
-            daozai::renderer::request_fallback(&module);
+        if gl_driver && !dynamic_island::renderer::compat_active() {
+            dynamic_island::renderer::request_fallback(&module);
             details.push_str("判断：崩在显卡的 OpenGL 驱动里，下次启动自动改用兼容渲染（Direct3D 12）。\n");
         }
         let restarted = super::relaunch_after_failure(&format!("进程崩溃（{module}）"));
@@ -246,9 +246,9 @@ mod native_crash {
 
     pub fn install() { unsafe { SetUnhandledExceptionFilter(Some(filter)); } }
 
-    /// 验收用：`DAOZAI_TEST_CRASH=native` 时，运行指定秒数后在岛仔自身触发一次访问违规。
+    /// 验收用：`DYNAMIC_ISLAND_TEST_CRASH=native` 时，运行指定秒数后在灵动岛自身触发一次访问违规。
     pub fn test_crash_hook() {
-        let Ok(value) = std::env::var("DAOZAI_TEST_CRASH") else { return };
+        let Ok(value) = std::env::var("DYNAMIC_ISLAND_TEST_CRASH") else { return };
         let Some(seconds) = value.strip_prefix("native:").and_then(|s| s.parse::<u64>().ok()) else { return };
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_secs(seconds));
@@ -282,17 +282,17 @@ pub fn install() {
     #[cfg(windows)]
     { native_crash::install(); native_crash::test_crash_hook(); }
     std::panic::set_hook(Box::new(|info| {
-        // 不写入 panic 的数据载荷，避免把邮件、凭据或登录信息带进日志。
+        // 不写入 panic 的数据载荷，避免把用户信息带进日志。
         let location = info.location().map(|p| format!("{}:{}:{}", p.file(), p.line(), p.column()))
             .unwrap_or_else(|| "未知".into());
         let message = info.payload_as_str().unwrap_or_default();
         let graphics = GRAPHICS.get().map(String::as_str).unwrap_or_default();
         let mut details = panic_details(&location, message, graphics, std::backtrace::Backtrace::force_capture());
         // DX12 内存耗尽：标记下次启动回退，避免重启后再涨一次。
-        if wgpu_out_of_memory(&location, message) && daozai::renderer::request_backend_fallback("图形内存耗尽") {
+        if wgpu_out_of_memory(&location, message) && dynamic_island::renderer::request_backend_fallback("图形内存耗尽") {
             details.push_str("\n判断：Direct3D 12 内存耗尽，已标记下次启动时切换渲染方式。\n");
         }
-        // 主线程出错会让整个岛仔退出：记下原因后直接自动重启，不弹窗打断。后台线程出错不影响主界面，仍按原样提示。
+        // 主线程出错会让整个灵动岛退出：记下原因后直接自动重启，不弹窗打断。后台线程出错不影响主界面，仍按原样提示。
         if std::thread::current().name() == Some("main") && relaunch_after_failure("程序异常") {
             let _ = write_report(&diagnostics_dir(), "应用发生异常，已自动重新启动。", &details);
             return;
@@ -306,7 +306,7 @@ mod tests {
     use super::*;
 
     fn directory(name: &str) -> PathBuf {
-        std::env::temp_dir().join(format!("daozai-diagnostics-{}-{name}", std::process::id()))
+        std::env::temp_dir().join(format!("dynamic-island-diagnostics-{}-{name}", std::process::id()))
     }
 
     #[test]

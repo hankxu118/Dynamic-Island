@@ -6,6 +6,21 @@
 use eframe::egui::{self, Color32, Pos2, Rect, Vec2};
 use crate::model::Dock;
 
+/// Width along the bezel and depth into the display, in logical points.
+pub(crate) const ATTACHED_SHOULDER: Vec2 = Vec2::new(3.0, 6.0);
+
+/// The compact shoulder is a quarter ellipse, tangent to both straight edges.
+/// Use the same cross-section for painting, clipping and the native blur region.
+pub(crate) fn shoulder_width(flare: f32, depth: f32) -> f32 {
+    let t = depth.clamp(0.0, 1.0);
+    if flare <= ATTACHED_SHOULDER.x {
+        flare * (1.0 - (t * (2.0 - t)).sqrt())
+    } else {
+        // Keep the larger, standalone panel's existing profile.
+        flare * (1.0 - t).powf(2.4)
+    }
+}
+
 /// 左右停靠时，轮廓先在「贴顶」坐标系里生成：x 沿屏幕边缘（= 屏幕 y），
 /// y 是离开边缘的距离（0 = 贴边）；再映射回屏幕。顶部停靠为恒等映射。
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -68,8 +83,9 @@ pub fn sections(rect: Rect, flare: f32, flare_h: f32, radius: f32) -> Vec<(f32, 
     const N_FLARE: usize = 14;
     for i in 0..=N_FLARE {
         let t = i as f32 / N_FLARE as f32;
-        // 肩部曲线：(1-t)^2.4 比三次方更饱满，过渡更柔。
-        let wing = flare * (1.0 - t).powf(2.4);
+        // Sample more densely at the horizontal tangent next to the bezel.
+        let t = if flare <= ATTACHED_SHOULDER.x { t * t } else { t };
+        let wing = shoulder_width(flare, t);
         rows.push((y0 + fh * t, x0 - wing, x1 + wing));
     }
     if y1 - r > y0 + fh {
@@ -242,8 +258,29 @@ mod tests {
     }
 
     #[test]
+    fn compact_shoulders_meet_the_bezel_and_wall_without_a_kink() {
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(320., 33.));
+        let rows = sections(rect, 3., 6., 11.);
+        let shoulder: Vec<_> = rows.iter().filter(|r| r.0 <= 6.).copied().collect();
+        assert_eq!(shoulder[0], (0., -3., 323.));
+        assert_eq!(shoulder.last(), Some(&(6., 0., 320.)));
+        for &(y, l, r) in &shoulder {
+            let ellipse = ((l + 3.) / 3.).powi(2) + ((y - 6.) / 6.).powi(2);
+            assert!((ellipse - 1.).abs() < 0.0001);
+            assert!((l + r - rect.width()).abs() < 0.0001);
+        }
+        let (_, left, _) = shoulder[1];
+        assert!(shoulder[1].0 / (left + 3.) < 0.12);
+        let (y, x, _) = shoulder[shoulder.len() - 2];
+        assert!(-x / (6. - y) < 0.05);
+        assert!(rows.windows(2).all(|pair| pair[0].0 < pair[1].0 && pair[0].1 <= pair[1].1));
+    }
+
+    #[test]
     fn shoulder_feather_keeps_one_pixel_perpendicular_to_edge() {
         for (width, height, flare, flare_h, radius) in [
+            (320.0, 33.0, 3.0, 6.0, 11.0),
+            (240.0, 59.0, 3.0, 6.0, 16.0),
             (143.0, 25.0, 5.0, 8.0, 12.5),
             (419.0, 140.0, 17.6, 16.0, 33.0),
         ] {

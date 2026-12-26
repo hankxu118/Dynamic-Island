@@ -8,6 +8,11 @@ mod full_player_ui;
 mod interlude_ui;
 #[path="taskbar_motion_tests.rs"]
 mod taskbar_motion;
+#[path="playback_mode_ui_tests.rs"]
+mod playback_mode_ui;
+#[cfg(windows)]
+#[path="queue_ui_tests.rs"]
+mod queue_ui;
 
 /// A deterministic, high-DPI test cover. No real media, user data or network
 /// requests are used for either of the two preview viewports.
@@ -329,6 +334,50 @@ fn music_island_clock_is_minimal_local_and_reversible() {
     h.media.playing=true;
     h.hover(egui::pos2(1.,320.),1.5);
     assert!(!h.app.open && h.app.last_island.width()>200. && shape_text(&h,"09:41").is_none());
+}
+
+#[test]
+fn music_volume_feedback_waits_for_the_last_position_and_real_player() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = player(980);
+    let issue = |h: &mut H, command, reply: Option<bool>| {
+        let mut cmds = Vec::new();
+        h.app.change_music_volume(command, &mut cmds);
+        assert_eq!(cmds.len(), 1);
+        let rx = reply.map(|ok| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            tx.send(ok).unwrap();
+            rx
+        });
+        h.app.volume_reply(h.media.source.clone(), command, rx);
+        h.frame(vec![]);
+    };
+    let settle = |h: &mut H| h.hover(Pos2::ZERO, 1.05);
+    issue(&mut h, Transport::SetVolume(50), None);
+    assert!(h.app.toast.is_none());
+    issue(&mut h, Transport::SetVolume(37), Some(true));
+    h.media.volume = Some((37, false));
+    settle(&mut h);
+    assert!(h.app.toast.is_none());
+    issue(&mut h, Transport::SetVolume(71), Some(false));
+    h.media.volume = Some((71, false));
+    settle(&mut h);
+    assert!(h.app.toast.is_none());
+    issue(&mut h, Transport::SetVolume(19), Some(false));
+    assert!(h.app.toast.is_none());
+    settle(&mut h);
+    assert!(h.app.toast.as_ref().is_some_and(|(text, _)| text.contains("音量")));
+    assert_eq!(h.app.music_volume_ui, Some((71, false)));
+    issue(&mut h, Transport::SetMute(true), Some(false));
+    assert!(h.app.toast.is_none());
+    h.media.volume = Some((71, true));
+    settle(&mut h);
+    assert!(h.app.toast.is_none());
+    h.app.say("other");
+    issue(&mut h, Transport::SetVolume(88), None);
+    h.media.source = "cloudmusic.exe".into();
+    settle(&mut h);
+    assert_eq!(h.app.toast.as_ref().map(|(msg, _)| msg.as_str()), Some("other"));
 }
 
 #[test]

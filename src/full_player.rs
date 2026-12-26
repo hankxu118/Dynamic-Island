@@ -245,6 +245,7 @@ impl App {
             || self.settings_open
             || (state.display.is_some() && chosen.is_none() && !self.displays.is_empty())
         {
+            self.mode_menu.close();
             ctx.request_repaint();
             return;
         }
@@ -288,10 +289,13 @@ impl App {
                 child.send_viewport_cmd(Window::Focus);
                 state.opening = false;
             }
+            if self.mode_menu.full() && child.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+                self.mode_menu.close();
+            }
             exit =
                 child.input(|i| i.viewport().close_requested() || i.key_pressed(egui::Key::Escape));
             if !exit {
-                if child.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space)) {
+                if !self.mode_menu.full() && child.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space)) {
                     cmds.push(Cmd::Media(Transport::Toggle));
                 }
                 egui::CentralPanel::default()
@@ -305,6 +309,7 @@ impl App {
             }
         });
         if exit {
+            self.mode_menu.close();
             self.hover_lock = false;
             self.leave_since = None;
             self.forced_open_until = self.t + 0.72;
@@ -406,8 +411,9 @@ impl App {
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         let layer = c.painter.layer_id();
         let mark = crate::skin_paint::shape_count(ctx, layer);
+        let picker_open = self.mode_menu.full();
         self.full_controls(ui, l, state, cmds);
-        self.full_lyrics(ui, l, state, cmds);
+        self.full_lyrics(ui, l, state, cmds, !picker_open);
         // One quiet, always reachable exit affordance. Never cover a lyric.
         let s = (l.size * 0.91).clamp(31., 42.);
         let at = pos2(view.right() - s * 1.07, view.top() + s * 1.07);
@@ -451,7 +457,8 @@ impl App {
                 &crate::skin_paint::SOLID_LIGHT,
             );
         }
-        hit.clicked() || art.double_clicked()
+        !picker_open && (hit.clicked() || art.double_clicked())
+            || picker_open && cmds.iter().any(|cmd|matches!(cmd, Cmd::OpenMusicPlayer(_)))
     }
 
     fn full_controls(
@@ -464,7 +471,10 @@ impl App {
         let area = layout.controls;
         let scale = (area.width() / 420.).min(area.height() / 201.).max(0.1);
         let deck = Rect::from_center_size(area.center(), vec2(420., 201.) * scale);
-        let c = Card::new(ui, deck.min, area.expand(3.)).scaled(0., 0., scale);
+        let controls = Card::new(ui, deck.min, area.expand(3.)).scaled(0., 0., scale);
+        #[cfg(windows)]
+        if self.queue_page(&controls, 420., 201., true, cmds) {return;}
+        let c = if self.mode_menu.full() { controls.ghost() } else { controls.clone() };
         let meter = self.meter_fraction(&c);
         let title = c.fit(&self.media.title, 22., W::Semibold, 420. - 59. * meter);
         let artist = c.fit(&self.media.artist, 18., W::Regular, 420. - 40. * meter);
@@ -614,6 +624,7 @@ impl App {
             c.fill(x, y - 1.8, head - x, 3.6, 1.8, ink);
             c.circle(head, y, if slider.hovered() { 6.4 } else { 4.8 }, ink);
         }
+        self.mode_control(&controls, 49., y, 420., true, cmds);
     }
 
     fn full_lyrics(
@@ -622,6 +633,7 @@ impl App {
         l: Layout,
         state: &mut FullPlayer,
         cmds: &mut Vec<Cmd>,
+        interactive: bool,
     ) {
         let zone = l.words;
         let ctx = ui.ctx();
@@ -682,7 +694,7 @@ impl App {
             words.manual = None;
         }
         let wheel = ctx.input(|i| {
-            if i.pointer.hover_pos().is_some_and(|p| zone.contains(p)) {
+            if interactive && i.pointer.hover_pos().is_some_and(|p| zone.contains(p)) {
                 i.raw_scroll_delta.y
             } else {
                 0.
@@ -803,7 +815,7 @@ impl App {
                 continue;
             }
             let mut hover = false;
-            if synced && !line.text.trim().is_empty() && self.media.duration > 0. {
+            if interactive && synced && !line.text.trim().is_empty() && self.media.duration > 0. {
                 let id = egui::Id::new(("full-line", key, i, line.t.to_bits()));
                 let hit = ui
                     .interact(

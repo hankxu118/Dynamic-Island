@@ -22,6 +22,7 @@ pub(super) struct Watch {
     live: Shared,
     generation: std::sync::Arc<std::sync::atomic::AtomicU64>,
     token: u64,
+    queued_at: Instant,
 }
 
 impl Watch {
@@ -38,7 +39,26 @@ impl Watch {
             live,
             generation,
             token,
+            queued_at: Instant::now(),
         }
+    }
+
+    pub(super) fn mode_current(&self, change: super::ModeChange) -> bool {
+        self.queued_at.elapsed() < Duration::from_secs(2)
+            && self.generation.load(std::sync::atomic::Ordering::Acquire) == self.token
+            && self.live.lock().is_ok_and(|m| {
+                m.source == self.origin.source
+                    && m.is_music()
+                    && m.modes.same_controls(&self.origin.modes)
+                    && m.modes.allows(change)
+            })
+    }
+
+    pub(super) fn change_mode(&self, change: super::ModeChange, source: &str) -> bool {
+        #[cfg(windows)]
+        { self.origin.modes.apply(change, source, || self.mode_current(change)) }
+        #[cfg(not(windows))]
+        { let _ = (change, source); false }
     }
 
     pub(super) fn current(&self) -> bool {

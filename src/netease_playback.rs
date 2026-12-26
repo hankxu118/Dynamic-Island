@@ -183,7 +183,7 @@ impl DetailCache {
 fn fetch_detail(id:u64)->Option<(NowPlaying,String)>{
     let url=format!("https://music.163.com/api/song/detail/?ids=%5B{id}%5D");
     let response=ureq::AgentBuilder::new().timeout(Duration::from_secs(5)).redirects(0).build().get(&url)
-        .set("User-Agent",concat!("Daozai/",env!("CARGO_PKG_VERSION")," (Windows)"))
+        .set("User-Agent",crate::HTTP_USER_AGENT)
         .set("Referer","https://music.163.com").set("Accept","application/json").call().ok()?;
     let limit=256*1024;let mut bytes=Vec::new();
     response.into_reader().take(limit+1).read_to_end(&mut bytes).ok()?;
@@ -314,8 +314,46 @@ fn artwork_download_preserves_host_and_build_limits(){
     assert!(download_url("https://music.126.net.invalid/a.jpg").is_none());
 }
 
+// The replay log timestamps have one-second resolution. Keep the verified
+// player clock separate from event ordering, including across a missed poll.
+// A load, seek, pause or new song invalidates the old measurement immediately.
+#[derive(Default)]
+struct PlayerClock {
+    anchor:Option<(u64,u64,bool,f64,Instant)>,
+}
+impl PlayerClock {
+    fn align(&mut self, event:u64, media:&mut NowPlaying, system:Option<&NowPlaying>) {
+        let (Some(id),Some(now))=(media.song_id,media.sampled_at) else {self.anchor=None;return;};
+        let playing=media.playing;
+        self.anchor=self.anchor.filter(|&(e,song,p,_,_)|(e,song,p)==(event,id,playing));
+        let sample=system.filter(|s|s.source.eq_ignore_ascii_case("cloudmusic.exe")
+            && s.playing==playing && s.song_id.is_none_or(|other|other==id)
+            && s.event_time_ms.is_none() && s.sampled_at.is_some()
+            && s.position.is_finite() && s.position>0.0
+            && (media.duration<=0.0 || s.position<=media.duration+0.15)
+            && (s.duration<=0.0 || media.duration<=0.0 || (media.duration-s.duration).abs()<1.5)
+            && crate::lyrics::song_relation(&s.title,&s.artist,&media.title,&media.artist).is_some());
+        if let Some(s)=sample {
+            let at=s.sampled_at.unwrap();
+            let age=now.saturating_duration_since(at).as_secs_f64();
+            let delta=if playing{age}else{0.0};
+            // During transitions the previous position can survive the title.
+            // Do not turn it into a seek. Nor rebase on a cached stale sample.
+            if age<0.55 && (s.position+delta-media.position).abs()<2.5
+                && self.anchor.is_none_or(|(_,_,_,pos,t)|at>t && pos!=s.position) {
+                self.anchor=Some((event,id,playing,s.position,at));
+            }
+        }
+        if let Some((_,_,_,position,at))=self.anchor {
+            media.position=position+if playing{now.saturating_duration_since(at).as_secs_f64()}else{0.0};
+            if media.duration>0.0 {media.position=media.position.min(media.duration);}
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Reader {
+    player_clock:PlayerClock,
     pid:u32,offset:u64,prefix:Vec<u8>,carry:Vec<u8>,skip_line:bool,
     playback:Playback,lookup:(Option<u64>,u64),cover:CoverCache,
     queue_print:Vec<Option<(std::time::SystemTime,u64)>>,
@@ -383,6 +421,11 @@ impl Reader {
         }
         self.playback.snapshot(now)
     }
+    pub(super) fn poll_aligned(&mut self,system:Option<&NowPlaying>)->Option<NowPlaying>{
+        let mut media=self.poll()?;
+        self.player_clock.align(self.playback.at,&mut media,system);
+        Some(media)
+    }
     pub(super) fn poll(&mut self)->Option<NowPlaying>{
         let path=std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("NetEase/CloudMusic/cloudmusic.elog");
         let sampled=std::time::Instant::now();
@@ -449,7 +492,7 @@ fn find_in_queue<R:Read>(reader:R,key:&str,id:u64)->Option<(NowPlaying,String)>{
 /// 和「格式不符或写入中途截断」（`Err`）：前者文件不变就不必再查，后者要稍后重试。
 fn search_queue<R:Read>(reader:R,key:&str,id:u64)->Result<Option<(NowPlaying,String)>,()>{
     use serde::de::{Deserializer as _,DeserializeSeed,Error as _,IgnoredAny,MapAccess,SeqAccess,Visitor};
-    const FOUND:&str="daozai:found";
+    const FOUND:&str="dynamic-island:found";
     struct List<'a>{id:u64,found:&'a mut Option<(NowPlaying,String)>}
     impl<'de> DeserializeSeed<'de> for List<'_> {
         type Value=();
@@ -484,14 +527,14 @@ fn search_queue<R:Read>(reader:R,key:&str,id:u64)->Result<Option<(NowPlaying,Str
     result.map(|_|None).map_err(|_|())
 }
 
-fn process_id()->Option<u32>{
+pub(super) fn process_id()->Option<u32>{
     use windows::{core::{w,PCWSTR},Win32::UI::WindowsAndMessaging::{FindWindowW,GetWindowThreadProcessId}};
     unsafe{let window=FindWindowW(w!("OrpheusBrowserHost"),PCWSTR::null()).ok()?;let mut pid=0;GetWindowThreadProcessId(window,Some(&mut pid));(pid!=0).then_some(pid)}
 }
 
 fn control_hotkey(command:super::Transport)->Option<&'static str>{
     match command {super::Transport::Toggle=>Some("play_pause_local"),super::Transport::Next=>Some("next_local"),
-        super::Transport::Prev=>Some("prev_local"),super::Transport::Seek(_)|super::Transport::SetVolume(_)|super::Transport::SetMute(_)=>None}
+        super::Transport::Prev=>Some("prev_local"),super::Transport::Seek(_)|super::Transport::SetVolume(_)|super::Transport::SetMute(_)|super::Transport::PlaybackMode(_)=>None}
 }
 
 pub(super) fn control(command:super::Transport){
@@ -524,6 +567,47 @@ mod tests{
             assert_eq!(state.snapshot(8_013_000).unwrap().position,32.0);
         }
     }
+    #[test]
+    fn player_clock_discards_whole_second_drift_without_changing_events_or_lyrics(){
+        let t=Instant::now();
+        let mut clock=PlayerClock::default();
+        let mut n=NowPlaying{source:"cloudmusic.exe".into(),title:"测试".into(),artist:"歌手".into(),
+            song_id:Some(42),position:96.652,playing:true,duration:183.858,sampled_at:Some(t),
+            event_time_ms:Some(1000),..Default::default()};
+        let direct=NowPlaying{position:95.78,duration:0.,song_id:None,event_time_ms:None,
+            sampled_at:Some(t-Duration::from_millis(8)),..n.clone()};
+        clock.align(7,&mut n,Some(&direct));
+        assert!((n.position-95.788).abs()<0.0001);
+        assert_eq!((n.song_id,n.event_time_ms,n.sampled_at),(Some(42),Some(1000),Some(t)));
+        for dt in [20,300,800] {
+            n.position=96.652+dt as f64/1000.;n.sampled_at=Some(t+Duration::from_millis(dt));
+            clock.align(7,&mut n,if dt==20 {Some(&direct)}else{None});
+            assert!((n.position-95.788-dt as f64/1000.).abs()<0.0001);
+        }
+        n.position=3.0;
+        clock.align(8,&mut n,Some(&direct));
+        assert_eq!(n.position,3.0,"a seek must invalidate the old clock");
+    }
+    #[test]
+    fn player_clock_rejects_transitions_mismatches_and_missing_progress(){
+        let t=Instant::now();
+        let n=NowPlaying{source:"cloudmusic.exe".into(),title:"歌曲".into(),artist:"歌手".into(),
+            song_id:Some(77),position:27.2,playing:true,duration:193.,sampled_at:Some(t),..Default::default()};
+        let d=NowPlaying{position:26.5,..n.clone()};
+        for x in [NowPlaying{source:"Other".into(),..d.clone()},NowPlaying{title:"下一首".into(),..d.clone()},
+            NowPlaying{playing:false,..d.clone()},NowPlaying{position:f64::NAN,..d.clone()},
+            NowPlaying{duration:120.,..d.clone()},NowPlaying{position:190.,..d.clone()},
+            NowPlaying{sampled_at:None,..d.clone()},NowPlaying{song_id:Some(78),..d.clone()},
+            NowPlaying{sampled_at:Some(t-Duration::from_secs(1)),..d.clone()}] {
+            let mut view=n.clone();PlayerClock::default().align(0,&mut view,Some(&x));
+            assert_eq!(view.position,n.position);
+        }
+        let mut view=NowPlaying{playing:false,..n.clone()};let mut clock=PlayerClock::default();
+        clock.align(9,&mut view,Some(&NowPlaying{playing:false,..d}));
+        view.sampled_at=Some(t+Duration::from_secs(9));clock.align(9,&mut view,None);
+        assert_eq!(view.position,26.5);
+    }
+
     #[test]
     fn historical_replay_restores_mid_song_and_then_uses_local_elapsed_time(){
         use chrono::TimeZone;
@@ -616,7 +700,7 @@ mod tests{
     }
     #[test]
     fn native_log_handles_partial_utf8_and_new_process_without_stale_tracks(){
-        let dir=std::env::temp_dir().join(format!("daozai-elog-{}",std::process::id()));std::fs::create_dir_all(&dir).unwrap();let path=dir.join("cloudmusic.elog");
+        let dir=std::env::temp_dir().join(format!("dynamic-island-elog-{}",std::process::id()));std::fs::create_dir_all(&dir).unwrap();let path=dir.join("cloudmusic.elog");
         let raw=encode(&(event(7,1000,&metadata())+&event(7,2000,"\"native播放资源load完成\",{\"songId\":\"123\"}")));
         let mut reader=Reader{pid:7,..Default::default()};
         for byte in &raw{reader.ingest(&[*byte],3000,false);}
@@ -633,7 +717,7 @@ mod tests{
     }
     #[test]
     fn native_log_resumes_from_queue_metadata_without_any_smtc_session(){
-        let dir=std::env::temp_dir().join(format!("daozai-elog-queue-{}",std::process::id()));let queue=dir.join("webdata/file");std::fs::create_dir_all(&queue).unwrap();
+        let dir=std::env::temp_dir().join(format!("dynamic-island-elog-queue-{}",std::process::id()));let queue=dir.join("webdata/file");std::fs::create_dir_all(&queue).unwrap();
         let data=serde_json::json!({"list":[{"track":{"id":123,"name":"续播歌曲","artists":[{"name":"歌手"}],"duration":240000,"album":{"picUrl":"https://p1.music.126.net/resume.jpg"}}}]});
         std::fs::write(queue.join("playingList"),data.to_string()).unwrap();let path=dir.join("cloudmusic.elog");
         std::fs::write(&path,encode(&(event(9,1000,"\"native播放资源load完成\",{\"songId\":\"123\"}")+&event(9,1100,"\"setPlayingPosition\",80")))).unwrap();
@@ -644,7 +728,7 @@ mod tests{
     struct QueueFixture {root:std::path::PathBuf,path:std::path::PathBuf}
     impl QueueFixture {
         fn new(case:&str)->Self{
-            let root=std::env::temp_dir().join(format!("daozai-elog-{case}-{}",std::process::id()));
+            let root=std::env::temp_dir().join(format!("dynamic-island-elog-{case}-{}",std::process::id()));
             std::fs::create_dir_all(root.join("webdata/file")).unwrap();
             Self{path:root.join("cloudmusic.elog"),root}
         }

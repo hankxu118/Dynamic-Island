@@ -608,7 +608,7 @@ pub struct Device {
 }
 
 impl Device {
-    /// 岛仔定制：给 DirectComposition 创建设备用。上游没有公开 ID3D12Device，
+    /// 上游集成补丁：给 DirectComposition 创建设备用。上游没有公开 ID3D12Device，
     /// 这里只加一个只读访问器，不改变 wgpu 行为。
     pub fn raw_d3d12_device(&self) -> &Direct3D12::ID3D12Device {
         &self.raw
@@ -616,7 +616,7 @@ impl Device {
 }
 
 impl Adapter {
-    /// 岛仔定制：DirectComposition 需要 IDXGIDevice；AMD 的 ID3D12Device 不能 QI，
+    /// 上游集成补丁：DirectComposition 需要 IDXGIDevice；AMD 的 ID3D12Device 不能 QI，
     /// 所以用同一个 DXGI adapter 建 D3D11 设备再拿 IDXGIDevice。
     pub fn raw_dxgi_adapter(&self) -> &Dxgi::IDXGIAdapter {
         &self.raw

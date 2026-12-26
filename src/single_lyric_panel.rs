@@ -225,9 +225,13 @@ impl App {
         let duration=if self.media.duration>0.0{crate::pages::mmss(self.media.duration)}else{"--:--".into()};
         self.island_controls(c,if hidden {WIDTH*0.5}else{352.0},154.0,false,true,cmds);
         let time=crate::pages::mmss(seconds);
-        let label=format!("{} / {}",time,duration);
+        let crowded=!hidden && self.mode_menu.both_controls(&self.media.modes);
+        let label=if crowded{time}else{format!("{} / {}",time,duration)};
         let size=if label.len()>14 {9.0}else{11.5};
-        c.centered_text(left+43.,154.0,&label,size,W::Regular,Color32::from_white_alpha(202),H::Center);
+        let max_width=if hidden {132.}else if crowded{48.}else{78.};
+        let size=size*(max_width/c.text_w(&label,size,W::Regular).max(1.)).min(1.);
+        let center=if hidden {left+48.}else if crowded{218.}else{231.};
+        c.centered_text(center,154.0,&label,size,W::Regular,Color32::from_white_alpha(202),H::Center);
         self.island_volume(c,cmds);
     }
 }

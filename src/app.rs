@@ -130,6 +130,8 @@ pub enum Cmd {
     IslandMenu(Option<(i32, i32)>),
     QuitIsland,
     OpenMusicPlayer(String),
+    #[cfg(windows)]
+    PlayFromQueue(crate::smtc::play_queue::Selection),
     Open(PathBuf),
     SetAutostart(bool),
     MusicVolume(Transport, String),
@@ -269,7 +271,7 @@ pub fn blur_pieces(shapes: &[GlassShape], ppp: f32) -> Vec<BlurPiece> {
                 let mut i = 0;
                 while i < rows {
                     let wing = |row: i32| {
-                        (flare * ppp * (1.0 - ((row as f32 + 0.5) / fh).min(1.0)).powf(2.4)).round()
+                        (shape::shoulder_width(*flare, (row as f32 + 0.5) / fh) * ppp).round()
                     };
                     let w = wing(i);
                     if w < 1.0 {
@@ -350,6 +352,27 @@ mod blur_piece_tests {
             let cy = y.clamp(p.y + r, p.y + p.h - r);
             (x - cx).powi(2) + (y - cy).powi(2) <= r * r + 1e-3
         })
+    }
+
+    #[test]
+    fn compact_shoulders_and_native_blur_agree_to_half_a_pixel() {
+        let rect = Rect::from_min_size(Pos2::new(40., 0.), Vec2::new(320., 33.));
+        let notch = GlassShape::Notch { rect, flare: 3., flare_h: 6., radius: 11. };
+        for scale in [1.0_f32, 1.2, 1.25, 1.5, 1.8, 2.] {
+            let pieces = blur_pieces(std::slice::from_ref(&notch), scale);
+            for y in 0..(8. * scale).ceil() as i32 {
+                let py = y as f32 + 0.5;
+                let t = (py / (6. * scale)).min(1.);
+                let width = 3. * scale * (1. - (1. - (1. - t).powi(2)).sqrt());
+                for x in 0..8 {
+                    let dx = x as f32 + 0.5;
+                    if (dx - width).abs() < 0.001 { continue; }
+                    for px in [rect.left() * scale - dx, rect.right() * scale + dx] {
+                        assert_eq!(covered(&pieces, px, py), dx < width, "{scale} ({px}, {py})");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -756,6 +779,13 @@ fn playback_period_aligns_to_display_frames() {
     assert_eq!(playback_period(Duration::ZERO),Duration::from_secs_f64(1./60.));
 }
 
+struct VolumeReply {
+    source: String,
+    command: Transport,
+    result: Option<std::sync::mpsc::Receiver<bool>>,
+    verify_at: f64,
+}
+
 pub struct App {
     pub(crate) lyric_control_rects: Vec<(model::Dock, Rect)>,
     pub(crate) compact_lyric_rect: Option<Rect>,
@@ -837,8 +867,10 @@ pub struct App {
     pub(crate) cursor_local: Option<Pos2>,
     started: bool,
     pub(crate) music_volume_ui: Option<(u32, bool)>,
+    volume_reply: Option<VolumeReply>,
     pub(crate) music_volume_quiet_until: f64,
     pub(crate) music_volume_open: bool,
+    pub(crate) mode_menu: music_player::ModeMenu,
     pub(crate) music_launcher: crate::music_launcher::Launcher,
     pub(crate) music_picker: crate::avoidance::Picker,
     pub(crate) music_seek_ui: Option<(f64, String)>,
@@ -944,8 +976,10 @@ impl App {
             cursor_local: None,
             started: false,
             music_volume_ui: None,
+            volume_reply: None,
             music_volume_quiet_until: 0.0,
             music_volume_open: false,
+            mode_menu: Default::default(),
             music_launcher: Default::default(),
             music_picker: Default::default(),
             music_seek_ui: None,
@@ -956,6 +990,54 @@ impl App {
     pub fn say(&mut self, msg: impl Into<String>) {
         self.toast = Some((msg.into(), self.t));
         self.toast_below = false;
+    }
+
+    fn volume_error() -> &'static str {
+        crate::tr!("播放器未应用音量调整，请重试", "The player didn't apply the volume change. Try again.")
+    }
+
+    fn clear_volume_error(&mut self) {
+        if self.toast.as_ref().is_some_and(|(text, _)| text == Self::volume_error()) {
+            self.toast = None;
+        }
+    }
+
+    pub fn volume_reply(&mut self, source: String, command: Transport, result: Option<std::sync::mpsc::Receiver<bool>>) {
+        // Only the latest drag position can own feedback. Discard a stale
+        // failure when the next gesture begins, preserving unrelated notices.
+        self.clear_volume_error();
+        self.volume_reply = Some(VolumeReply {
+            source, command, result, verify_at: self.music_volume_quiet_until,
+        });
+    }
+
+    fn check_volume_reply(&mut self, media: &NowPlaying, ctx: &egui::Context) {
+        use std::sync::mpsc::TryRecvError;
+        let Some(reply) = &mut self.volume_reply else { return };
+        if reply.source != media.source {
+            self.volume_reply = None;
+            return;
+        }
+        if let Some(rx) = &reply.result {
+            match rx.try_recv() {
+                Ok(true) => { self.volume_reply = None; return; }
+                Err(TryRecvError::Empty) => return,
+                Ok(false) | Err(TryRecvError::Disconnected) => reply.result = None,
+            }
+        }
+        // A failed write on a secondary session may still leave the active
+        // mixer at our target. Wait for its normal poll, never the UI preview.
+        if self.t < reply.verify_at {
+            ctx.request_repaint_after(Duration::from_secs_f64(reply.verify_at - self.t));
+            return;
+        }
+        let applied = media.volume.is_some_and(|(v, muted)| match reply.command {
+            Transport::SetVolume(wanted) => v == wanted.min(100) && !muted,
+            Transport::SetMute(wanted) => muted == wanted,
+            _ => false,
+        });
+        self.volume_reply = None;
+        if !applied { self.say(Self::volume_error()); }
     }
 
     pub fn seek_failed(&mut self, message:&str) {
@@ -977,7 +1059,7 @@ impl App {
         self.touch_pending.push(gesture);
     }
 
-    /// 触摸期间给展开状态续期：松手后岛仔再停留一会儿，不会一抬手就收起。
+    /// 触摸期间给展开状态续期：松手后灵动岛再停留一会儿，不会一抬手就收起。
     pub fn touch_hold(&mut self) {
         let until = self.t + TOUCH_HOLD;
         self.touch_hold_until = self.touch_hold_until.max(until);
@@ -1010,7 +1092,7 @@ impl App {
         self.t < self.touch_reveal_until
     }
 
-    /// 下一帧原生层是否需要监听岛仔窗口外的空白点击：触摸展开会话或常驻页强制展开期内临时开启低层钩子。
+    /// 下一帧原生层是否需要监听灵动岛窗口外的空白点击：触摸展开会话或常驻页强制展开期内临时开启低层钩子。
     pub fn touch_blank_watch_active(&self) -> bool {
         self.open
             && (self.t < self.touch_hold_until
@@ -1018,7 +1100,7 @@ impl App {
                 || self.t < self.forced_open_until)
     }
 
-    /// 触点是否落在岛仔实际显示区域内；点击展开只认显示区域，避免透明边误触。
+    /// 触点是否落在灵动岛实际显示区域内；点击展开只认显示区域，避免透明边误触。
     fn touch_island_at(&self, at: Pos2) -> bool {
         self.last_island.expand(1.0).contains(at)
             || self.last_hit.contains(at)
@@ -1061,7 +1143,7 @@ impl App {
         self.touch_hover_out_since = None;
     }
 
-    /// 点击岛仔显示区域展开、左右滑动切页、上滑收回；分别复用鼠标悬停展开、左右箭头翻页和原有的收起路径。
+    /// 点击灵动岛显示区域展开、左右滑动切页、上滑收回；分别复用鼠标悬停展开、左右箭头翻页和原有的收起路径。
     fn touch_frame(&mut self, ctx: &egui::Context, env: &Env) {
         self.touch_tap = None;
         if self.touch_pending.is_empty() {
@@ -1075,7 +1157,7 @@ impl App {
         let gestures = std::mem::take(&mut self.touch_pending);
         self.touch_open_tap_pending = false;
         if env.fullscreen_hidden {
-            // 全屏隐藏：点击岛仔原本显示区域可临时唤出并展开页面管理中的第一个页面。
+            // 全屏隐藏：点击灵动岛原本显示区域可临时唤出并展开页面管理中的第一个页面。
             let mut reveal = false;
             for gesture in gestures {
                 match gesture {
@@ -1104,7 +1186,7 @@ impl App {
         }
         for gesture in gestures {
             match gesture {
-                // 收起状态轻点岛仔显示区域：先标记待展开，等本帧界面处理常驻图标点击后再决定。
+                // 收起状态轻点灵动岛显示区域：先标记待展开，等本帧界面处理常驻图标点击后再决定。
                 // 轻点顶部时间区域：已开启时光岛时优先打开时光岛，否则仍打开页面管理中的第一个可用页面。
                 // 展开状态轻点只记下位置，等这一帧算完命中区和通知区后再判断是不是点在空白处。
                 crate::touch::Gesture::Tap(x, y) => {
@@ -1122,7 +1204,7 @@ impl App {
                 }
                 crate::touch::Gesture::NativeTap => {
                     // 原生窗口子类已经在命中区内校验过轻点起点，不依赖 egui 触摸坐标。
-                    // 提醒确认按钮刚点过时忽略紧随其后的原生轻点兜底，避免把同一次点击当成展开岛仔。
+                    // 提醒确认按钮刚点过时忽略紧随其后的原生轻点兜底，避免把同一次点击当成展开灵动岛。
                     if !self.open {
                         self.touch_open_tap_pending = true;
                     }
@@ -1144,7 +1226,7 @@ impl App {
                 | crate::touch::Gesture::Tap(..)
                 | crate::touch::Gesture::NativeTap => {}
                 crate::touch::Gesture::Collapse => {
-                    // 上滑只负责收回展开的岛仔；收起状态不再用任何滑动展开。
+                    // 上滑只负责收回展开的灵动岛；收起状态不再用任何滑动展开。
                     if self.open && !self.touch_opened_here {
                         self.touch_collapse_here();
                     }
@@ -1203,6 +1285,7 @@ impl App {
             return;
         }
         self.hover_lock = !self.hold_open;
+        self.mode_menu.close();
         // 切到别的程序时触摸的停留期也一并作废，和鼠标切走前台就收起一致。
         self.touch_hold_until = 0.0;
     }
@@ -1619,7 +1702,7 @@ impl App {
         }
     }
     pub fn frame(&mut self, ui: &mut egui::Ui, win: Rect, env: &Env) -> FrameOut {
-        // 这一帧的工作副本：全屏隐藏时若触摸手势把岛仔唤出，本帧剩余逻辑按“未隐藏”继续渲染。
+        // 这一帧的工作副本：全屏隐藏时若触摸手势把灵动岛唤出，本帧剩余逻辑按“未隐藏”继续渲染。
         let mut env_storage = env.clone();
         let env = &mut env_storage;
         let ctx = ui.ctx().clone();
@@ -1757,6 +1840,13 @@ impl App {
         } else {
             self.touch_hover_out_since = None;
         }
+        let mode_open = self.mode_menu.panel();
+        if mode_open && (!can_keep_hover || !self.open || self.full_player.is_some()
+            || ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape) || i.pointer.secondary_clicked())
+            || env.cancel_position_drag || !inside && env.primary_down == Some(true))
+        {
+            self.mode_menu.close();
+        }
         if self.music_volume_open
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
         {
@@ -1764,8 +1854,8 @@ impl App {
         }
         let volume_dragging = ctx.is_being_dragged(egui::Id::new(("card-drag", true, "m-volume-track")))
             || ctx.is_being_dragged(egui::Id::new(("card-drag", true, "m-seek")));
-        let (sizing, resize_cursor)=self.resize_card(&ctx,env,hit,home_before);
-        self.music_position_input(&ctx, env, hit, home_before, can_keep_hover, volume_dragging || sizing);
+        let (sizing, resize_cursor)=if mode_open {(false,None)}else{self.resize_card(&ctx,env,hit,home_before)};
+        self.music_position_input(&ctx, env, hit, home_before, can_keep_hover, volume_dragging || sizing || mode_open);
         if opening_area_hovered && !page_hover && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.hover_lock = true;
         }
@@ -1811,7 +1901,9 @@ impl App {
             && (page_hover || self.open && opening_area_hovered)
             && !self.hover_lock
             && !self.touch_hover_guard;
+        if blank_touch && mode_open {self.mode_menu.close();}
         let want = self.hold_open
+            || self.mode_menu.panel()
             || hover_wants_open
             || (self.open && (self.t < self.forced_open_until || self.t < self.touch_hold_until))
             || volume_dragging || sizing || self.full_player.is_some();
@@ -2252,7 +2344,9 @@ impl App {
         let ambient = (self.media.playing && (self.open || !minimal_pill)) || tinting;
         let animating = transitioning || ambient;
         let quiet = !self.open && !inside && !self.settings_open && !transitioning && !tinting;
-        let repaint_after = if interactive_transition {
+        let repaint_after = if self.mode_menu.panel() && !interactive_transition {
+            Duration::from_millis(33)
+        } else if interactive_transition {
             env.interaction_interval
         } else if quiet && self.music_clock() {
             // Input, foreground, display and media changes still wake the viewport immediately.
@@ -2700,7 +2794,7 @@ impl App {
 
     /// 岛体不抢键盘焦点，拖动期间仍需接收系统的 Esc 和松手状态。
     pub fn needs_drag_input(&self) -> bool {
-        self.dragging_position() || self.card_resize.is_some()
+        self.dragging_position() || self.card_resize.is_some() || self.mode_menu.panel()
     }
     /// 拖动中和落位期间窗口使用的位置（-1 … 1，不取整）；其余时候就是保存的位置。
     pub fn placement_offset(&self) -> f32 {
@@ -3031,8 +3125,11 @@ impl App {
             self.music_seek_ui = None;
             self.music_restart_at = None;
             self.music_volume_ui = None;
+            self.volume_reply = None;
+            self.clear_volume_error();
             self.music_volume_quiet_until = 0.0;
             self.music_volume_open = false;
+            if !self.media.source.is_empty() {self.mode_menu.reset();}
             self.media = NowPlaying::default();
             self.media_anchor = (String::new(), 0.0, 0.0, false);
             self.progress_tint = None;
@@ -3041,6 +3138,11 @@ impl App {
             self.ly = LyricsState::default();
             return;
         }
+        self.mode_menu.update(&self.media, m, self.t, ctx);
+        if self.media.source != m.source {
+            self.clear_volume_error();
+        }
+        self.check_volume_reply(m, ctx);
         // A player pause/resume supersedes an unacknowledged scrub. Do not
         // keep the old preview time over the new transport state.
         if self.media.playing != m.playing {

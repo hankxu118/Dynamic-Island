@@ -15,7 +15,7 @@ if (-not $OutputFolder) { $OutputFolder = Join-Path $project "dist\$version" }
 if (-not $MakeNsis) { $MakeNsis = (Get-Command makensis.exe -ErrorAction Stop).Source }
 $MakeNsis = (Resolve-Path -LiteralPath $MakeNsis).Path
 $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $project 'target' }
-$program = Join-Path $target "$machine\release\daozai.exe"
+$program = Join-Path $target "$machine\release\DynamicIsland.exe"
 $folder = New-Item -ItemType Directory -Force -Path $OutputFolder
 $package = Join-Path $folder.FullName "Dynamic-Island-$version-Setup-x64.exe"
 function Assert-IslandVersion([System.IO.FileInfo]$File) {
@@ -29,7 +29,7 @@ function Assert-IslandVersion([System.IO.FileInfo]$File) {
 Push-Location -LiteralPath $project
 try {
     if (-not $PackageOnly) {
-        $arguments = @('build', '--release', '--bin', 'daozai', '--locked', '--features', 'music-island', '--target', $machine)
+        $arguments = @('build', '--release', '--bin', 'DynamicIsland', '--locked', '--features', 'music-island', '--target', $machine)
         if ($Offline) { $arguments += '--offline' }
         & cargo.exe @arguments
         if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
