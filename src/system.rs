@@ -101,7 +101,7 @@ unsafe fn foreground_info(hwnd: HWND) -> Foreground {
 }
 
 /// 窗口盖满它所在的整块屏幕时返回该屏幕范围。
-unsafe fn covering_monitor(hwnd: HWND) -> Option<crate::display_layout::Bounds> {
+pub(crate) unsafe fn covering_monitor(hwnd: HWND) -> Option<crate::display_layout::Bounds> {
     if !IsWindow(hwnd).as_bool() || !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
         return None;
     }

@@ -1049,24 +1049,37 @@ impl Window {
     /// A foreground transition can leave WS_EX_TOPMOST set while the actual
     /// z-order slips behind an ordinary window. Repair only verified overlap.
     pub fn restore_foreground_order(&mut self) {
+        self.restore_active_order(None);
+    }
+
+    /// On entering full screen, a borderless game may occupy the topmost band.
+    /// Recheck its actual monitor before raising, even if the last sample matched.
+    pub fn restore_fullscreen_order(&mut self, monitor: crate::display_layout::Bounds) {
+        self.restore_active_order(Some(monitor));
+    }
+
+    fn restore_active_order(&mut self, fullscreen: Option<crate::display_layout::Bounds>) {
         unsafe {
             let foreground=GetForegroundWindow();
             let mut pid=0;
             GetWindowThreadProcessId(foreground,Some(&mut pid));
             if pid!=0 && pid!=GetCurrentProcessId() {
-                self.restore_if_covered(foreground);
+                if fullscreen.is_some() && crate::system::covering_monitor(foreground) != fullscreen {
+                    return;
+                }
+                self.restore_if_covered(foreground, fullscreen.is_some());
             }
         }
     }
 
-    fn restore_if_covered(&mut self, foreground:HWND) {
+    fn restore_if_covered(&mut self, foreground:HWND, verified_fullscreen:bool) {
         let (l,t,r,b)=self.region;
         if l>=r || t>=b || self.holding_through_strip() {return;}
         unsafe {
             let mut island=RECT::default();
             let mut cover=RECT::default();
             if !IsWindowVisible(foreground).as_bool() || IsIconic(foreground).as_bool()
-                || GetWindowLongPtrW(foreground,GWL_EXSTYLE) & WS_EX_TOPMOST.0 as isize != 0
+                || (!verified_fullscreen && GetWindowLongPtrW(foreground,GWL_EXSTYLE) & WS_EX_TOPMOST.0 as isize != 0)
                 || GetWindowRect(self.hwnd,&mut island).is_err()
                 || GetWindowRect(foreground,&mut cover).is_err()
                 || cover.right<=island.left+l || cover.left>=island.left+r
@@ -2263,8 +2276,11 @@ mod tests {
             update(&mut native,false);
             assert!(above(cover.0,island.0),"收起时不抬高层级");
             {
-                native.restore_if_covered(cover.0);
+                native.restore_if_covered(cover.0, false);
                 assert!(above(cover.0,island.0),"保留其他置顶窗口的优先级");
+                native.restore_if_covered(cover.0, true);
+                assert!(above(island.0,cover.0),"同屏全屏允许显示时，恢复被置顶游戏遮挡的岛");
+                assert_eq!(GetForegroundWindow(),foreground,"恢复岛的层级不能抢游戏焦点");
             }
             // 模拟只剩置顶标记、实际顺序落在普通窗口后面的情况。
             SetWindowPos(island.0,HWND_NOTOPMOST,0,0,0,0,flags).unwrap();
@@ -2274,14 +2290,14 @@ mod tests {
             {
                 let region=native.region;
                 native.region=(0,0,0,0);
-                native.restore_if_covered(cover.0);
+                native.restore_if_covered(cover.0, false);
                 assert!(above(cover.0,island.0),"全屏隐藏时不抬高层级");
                 native.region=region;
                 SetWindowPos(cover.0,HWND::default(),-15000,-15000,0,0,SWP_NOACTIVATE|SWP_NOZORDER|SWP_NOSIZE).unwrap();
-                native.restore_if_covered(cover.0);
+                native.restore_if_covered(cover.0, false);
                 assert!(above(cover.0,island.0),"未遮挡时不抬高层级");
                 SetWindowPos(cover.0,HWND::default(),-10000,-10000,0,0,SWP_NOACTIVATE|SWP_NOZORDER|SWP_NOSIZE).unwrap();
-                native.restore_if_covered(cover.0);
+                native.restore_if_covered(cover.0, false);
                 assert!(above(island.0,cover.0),"普通前台窗口盖住收起的岛时无需等鼠标回来");
                 assert!(!native.expanded);
                 assert_eq!(GetForegroundWindow(),foreground);

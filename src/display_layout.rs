@@ -633,8 +633,11 @@ pub struct Fullscreen {
 
 impl Fullscreen {
     pub fn hides_island(self, settings: &crate::model::Settings, island: Option<Bounds>, dragging: bool) -> bool {
-        let enabled = (settings.hide_fullscreen && !dragging) || (settings.fullscreen_game_guard && self.game);
-        hide_for_fullscreen(enabled, Some(self.monitor), island)
+        hide_for_fullscreen(settings.hide_fullscreen && !dragging, Some(self.monitor), island)
+    }
+
+    pub fn guards_hover(self, settings: &crate::model::Settings, island: Option<Bounds>) -> bool {
+        settings.fullscreen_game_guard && self.game && island == Some(self.monitor)
     }
 }
 
@@ -650,9 +653,13 @@ mod fullscreen_tests {
                 let settings = crate::model::Settings { hide_fullscreen: hide, fullscreen_game_guard: guard, ..Default::default() };
                 for game in [false, true] {
                     let activity = Fullscreen { monitor, game };
-                    assert_eq!(activity.hides_island(&settings, Some(monitor), false), hide || guard && game);
-                    assert_eq!(activity.hides_island(&settings, Some(monitor), true), guard && game);
-                    assert!(!activity.hides_island(&settings, Some(other), false));
+                    assert_eq!(activity.hides_island(&settings, Some(monitor), false), hide);
+                    assert!(!activity.hides_island(&settings, Some(monitor), true));
+                    assert_eq!(activity.guards_hover(&settings, Some(monitor)), guard && game);
+                    for target in [None, Some(other)] {
+                        assert!(!activity.hides_island(&settings, target, false));
+                        assert!(!activity.guards_hover(&settings, target));
+                    }
                 }
             }
         }

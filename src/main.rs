@@ -60,6 +60,8 @@ struct Shell {
     #[cfg(windows)]
     hidden: bool,
     #[cfg(windows)]
+    visible_fullscreen: Option<dynamic_island::display_layout::Bounds>,
+    #[cfg(windows)]
     native: Option<dynamic_island::native::Window>,
     #[cfg(windows)]
     autostart: (dynamic_island::model::AutostartState, PollClock),
@@ -203,6 +205,8 @@ impl Shell {
             win_x: 0.0,
             #[cfg(windows)]
             hidden: false,
+            #[cfg(windows)]
+            visible_fullscreen: None,
             #[cfg(windows)]
             native,
             #[cfg(windows)]
@@ -717,18 +721,23 @@ impl eframe::App for Shell {
             }
         }
         #[cfg(windows)]
-        let game_guard;
+        let (game_guard, fullscreen_target);
         #[cfg(windows)]
         {
             let island = dynamic_island::display_layout::selected(&self.app.displays, self.app.island_display_id())
                 .map(|d| d.bounds);
             let detect_games = self.app.settings.fullscreen_game_guard;
-            let activity = if self.app.settings.hide_fullscreen || detect_games {
-                dynamic_island::system::fullscreen(foreground_changed, detect_games)
-            } else {
-                None
-            };
+            let hide = self.app.settings.hide_fullscreen;
+            let sample = hide || detect_games || foreground_changed || refresh || was_fullscreen_hidden;
+            let activity = sample.then(|| dynamic_island::system::fullscreen(foreground_changed, detect_games)).flatten();
             (self.hidden, game_guard) = self.app.update_fullscreen(activity, island);
+            fullscreen_target = if hide {
+                None
+            } else if sample {
+                activity.map(|a| a.monitor).filter(|screen| Some(*screen) == island)
+            } else {
+                self.visible_fullscreen.filter(|screen| Some(*screen) == island)
+            };
         }
         let mut env = self.env(ctx);
         if let Some((message, origin, rx)) = &self.seek_rx {
@@ -1031,7 +1040,7 @@ impl eframe::App for Shell {
                 interactive && out.expanded,
                 out.resident_clip.as_deref().filter(|_| !hidden_now),
             );
-            // 游戏防误触时保持窗口区域为空，触摸唤醒区即使返回 HTTRANSPARENT 也会挡住其他进程的点击。
+            // 游戏中隐藏时不保留触摸唤醒区，避免拦截其他进程的点击。
             let touch_only = !music_hidden && !full_player
                 && !game_guard
                 && !out.handoff_hidden
@@ -1067,13 +1076,16 @@ impl eframe::App for Shell {
             native_cost = now - native_start;
             window_timings = Some((timings, hover_start - repaint_start, now - hover_start));
             _frame.root_window_offset = native.paint_offset();
-            if (foreground_changed || was_fullscreen_hidden && !self.hidden)
-                && !hidden_now
-                && !env.screen_locked
-                && !game_guard
-                && !self.app.settings.in_taskbar()
-            {
-                native.restore_foreground_order();
+            // Repair order once per transition. Never fight a game's z-order every frame.
+            let target = fullscreen_target.filter(|_| !hidden_now && !env.screen_locked);
+            let entered = self.visible_fullscreen != target;
+            self.visible_fullscreen = target;
+            if !hidden_now && !env.screen_locked && (entered || foreground_changed || was_fullscreen_hidden) {
+                if let Some(monitor) = target {
+                    native.restore_fullscreen_order(monitor);
+                } else if !self.app.settings.in_taskbar() {
+                    native.restore_foreground_order();
+                }
             }
             if let Some(slot) = self.app.taskbar_slot().filter(|_| !hidden_now) {
                 native.keep_above_taskbar(slot.window);

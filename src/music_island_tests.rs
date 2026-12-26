@@ -528,6 +528,40 @@ fn island_lyrics_missing_and_alternate_skins() {
 }
 
 #[test]
+fn full_screen_game_guard_keeps_the_lyrics_visible_and_pauses_only_auto_open() {
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    for taskbar in [false, true] {
+        let mut h=player(410);
+        if !taskbar {
+            h.app.set_taskbar_slot(None);
+            h.app.update_taskbar_lane(None,1.0);
+            h.app.settings.dock=crate::model::Dock::Top;
+            h.app.settings.taskbar=false;
+        }
+        h.app.settings.expand_on_click=false;
+        h.app.settings.fullscreen_game_guard=true;
+        h.app.settings.hide_fullscreen=false;
+        h.fullscreen=true;
+        h.fullscreen_game=true;
+        for _ in 0..50 { h.frame(vec![]); }
+        let pos=h.app.last_island.center();
+        h.hover(pos,1.2);
+        assert!(!h.app.fullscreen_hidden && !h.app.open && h.region.is_positive());
+        assert!(h.app.show_lyrics && h.media.playing);
+        h.app.settings.hide_fullscreen=true;
+        h.frame(vec![]);
+        assert!(h.app.fullscreen_hidden && !h.app.touch_revealed());
+        h.app.settings.hide_fullscreen=false;
+        h.hover(Pos2::ZERO,0.4);
+        h.hover(pos,0.8);
+        assert!(!h.app.fullscreen_hidden && !h.app.open);
+        h.fullscreen=false;
+        h.hover(pos,1.1);
+        assert!(h.app.open, "leaving the game must restore hover, taskbar={taskbar}");
+    }
+}
+
+#[test]
 fn top_notch_preserves_existing_placement_and_hover() {
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     let mut h=player(410);

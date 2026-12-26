@@ -832,6 +832,7 @@ pub struct App {
     snap_pulse: Option<snap_feedback::Pulse>,
     pub(crate) page: usize,
     pub(crate) fullscreen_hidden: bool,
+    game_hover_guard: bool,
     pub(crate) ly: LyricsState,
     pub(crate) ly_worker: Option<std::thread::JoinHandle<()>>,
     pub(crate) show_lyrics: bool,
@@ -939,6 +940,7 @@ impl App {
             snap_pulse: None,
             page: initial_page,
             fullscreen_hidden: false,
+            game_hover_guard: false,
             ly: LyricsState::default(),
             ly_worker: None,
             show_lyrics: initial_lyrics,
@@ -1069,22 +1071,28 @@ impl App {
         }
     }
 
-    /// 返回是否全屏隐藏、是否由同屏游戏防误触接管。切入游戏时结束已有唤醒，丢弃排队中的手势。
+    /// 全屏显示和同屏游戏的悬停保护各自独立。只在隐藏时拦截触摸唤醒。
     pub fn update_fullscreen(
         &mut self,
         activity: Option<crate::display_layout::Fullscreen>,
         island: Option<crate::display_layout::Bounds>,
     ) -> (bool, bool) {
-        let hidden =
-            activity.filter(|active| active.hides_island(&self.settings, island, self.dragging_position()));
-        let game_guard = self.settings.fullscreen_game_guard && hidden.is_some_and(|active| active.game);
-        if game_guard {
+        let hidden = activity.is_some_and(|active|
+            active.hides_island(&self.settings, island, self.dragging_position()));
+        let game_guard = activity.is_some_and(|active| active.guards_hover(&self.settings, island));
+        if game_guard && !self.game_hover_guard {
+            self.hover_since = None;
+            self.hover_open_area = None;
+            if self.open && !self.hold_open { self.hover_lock = true; }
+        }
+        self.game_hover_guard = game_guard;
+        if hidden && game_guard {
             self.touch_reveal_until = 0.0;
             self.touch_hold_until = 0.0;
             self.touch_recent_until = 0.0;
             self.touch_pending.clear();
         }
-        (hidden.is_some(), game_guard)
+        (hidden, game_guard)
     }
 
     /// 全屏隐藏状态下是否正由触摸唤醒（外壳据此临时恢复窗口显示与交互）。
@@ -1897,7 +1905,8 @@ impl App {
                 self.leave_since = Some(self.t - LEAVE_DELAY - 1.0);
             }
         }
-        let hover_wants_open = (self.open || !self.settings.expand_on_click)
+        // Intentional clicks and pinned panels still work in a full-screen game.
+        let hover_wants_open = (self.open || !self.settings.expand_on_click && !self.game_hover_guard)
             && (page_hover || self.open && opening_area_hovered)
             && !self.hover_lock
             && !self.touch_hover_guard;
