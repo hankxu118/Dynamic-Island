@@ -1,5 +1,13 @@
 # 版本记录 · Releases
 
+## [2.4.7](https://github.com/hankxu118/Dynamic-Island/releases/tag/v2.4.7) · Windows x64
+
+- 修复关闭「全屏时隐藏」后，开启「游戏全屏防误触」仍会让歌词消失的问题。防误触只暂停悬停展开，退出游戏全屏后自动恢复。
+- 进入游戏或切换显示模式后，灵动岛会检查同一屏幕上的遮挡。需要时恢复显示，焦点仍留在游戏中。
+
+- Lyrics now stay visible when **Hide in full screen** is off and **Protect full-screen games** is on. Hover expansion resumes when you leave full screen.
+- When you enter a game or switch display modes, the island checks for overlap on the same monitor and tries to restore its position above the game without taking focus.
+
 ## [2.4.6](https://github.com/hankxu118/Dynamic-Island/releases/tag/v2.4.6) · Windows x64
 
 - 设置和诊断日志使用独立的 Dynamic Island 目录，首次升级会沿用旧音乐版偏好。

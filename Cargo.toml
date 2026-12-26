@@ -2,7 +2,7 @@
 autobins = false
 publish = false
 name = "dynamic-island"
-version = "2.4.6"
+version = "2.4.7"
 edition = "2021"
 license = "MIT"
 description = "Dynamic Island for Windows. Now playing, synced lyrics and a quiet clock."

@@ -78,6 +78,10 @@ Select Retry. If the song ID is missing, the island looks for a unique title, ar
 在「音乐与歌词」开启「自动校准歌词」。仍有偏差时，歌词慢了调大「时间偏移」，快了调小。<br>
 Enable Auto-sync lyrics in Music & Lyrics. Increase the timing offset if lyrics lag, or decrease it if they appear too early.
 
+**游戏全屏时怎么看歌词？ · Can I keep lyrics visible in games?**<br>
+在「设置 → 通用」关闭「全屏时隐藏」，保留「游戏全屏防误触」。这样能看到歌词，鼠标经过时也不会自动展开。如果独占全屏下仍看不到，请试试游戏的无边框全屏模式。<br>
+In Settings → General, turn off **Hide in full screen** and leave **Protect full-screen games** on. Lyrics stay visible without expanding on hover. If exclusive full screen covers the island, try borderless full screen.
+
 **AirPlay 下没有声纹？ · No waveform on AirPlay?**<br>
 如果 Windows 持续读不到播放器的音频电平，声纹会收起，给歌词留出空间。信号恢复后，声纹会自动回来。<br>
 The waveform hides when Windows stops reporting audio levels and returns with the signal.

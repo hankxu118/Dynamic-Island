@@ -10,6 +10,7 @@
 | 歌词 · Lyrics | 在「音乐与歌词」开启「岛上歌词」，收起时也能看当前一句。右键选择「开启多行歌词」，展开后可看上下句。 | Turn on Music & Lyrics → Capsule lyrics to see the current line while collapsed. Right-click and choose Enable multi-line lyrics to see adjacent lines when expanded. |
 | 重听 · Replay | 点击歌词跳到这一句。多行模式下用滚轮浏览。 | Click a lyric to replay that line. Scroll through the song in multiline mode. |
 | 全屏 · Full screen | 双击展开后的封面进入全屏，按 Esc 返回。 | Double-click the expanded cover to go full screen. Press Esc to return. |
+| 游戏 · Games | 在「设置 → 通用」关闭「全屏时隐藏」，开启「游戏全屏防误触」。进入同屏游戏后保留歌词，暂停悬停展开。建议使用无边框全屏。 | In Settings → General, turn off **Hide in full screen** and turn on **Protect full-screen games** to see lyrics without opening the island on hover. Try borderless full screen for best results. |
 | 移动 · Move | 右键选择「取消固定」，拖到桌面、屏幕边缘或任务栏。 | Right-click and choose Unlock. Drag the island to the desktop, a screen edge or the taskbar. |
 | 识别 · Detection | 打开「设置 → 音乐与歌词」查看已识别的播放器，也可手动选择程序。 | See detected players in Settings → Music & Lyrics, or select an app manually. |
 | 间奏 · Interludes | 歌词间隙显示当前播放器的声纹，可用性取决于音频输出设备。 | A live waveform appears between verses when the output device reports the player’s audio level. |
