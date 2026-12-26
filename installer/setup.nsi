@@ -54,7 +54,7 @@ Page custom InstallPage InstallPageLeave
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "SimpChinese"
-BrandingText "${APP_NAME} · DynamicIsland"
+BrandingText "${APP_NAME}  ${APP_VERSION}"
 SetFont "Microsoft YaHei UI" 9
 
 Function .onInit

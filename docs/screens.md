@@ -58,12 +58,15 @@ The island stays in the taskbar while the player opens above it.
 
 ![自动识别音乐应用 · Music app discovery](images/music-picker-three.png)
 
+![网易云播放队列 · NetEase play queue](images/queue-list.png)
+![随机与循环 · Shuffle and repeat](images/mode-both.png)
+
 ## 菜单与设置 · Menu and settings
 
 ![右键菜单 · Context menu](images/menu-dark.png)
 
 ![位置与顶部导航 · Position with top navigation](images/nav-day-top.png)
-![外形与侧栏导航 · Appearance with sidebar navigation](images/nav-night-left.png)
+![音乐与侧栏导航 · Music with sidebar navigation](images/nav-night-left.png)
 ![歌词时间偏移 · Lyrics timing](images/prefs-day-jump.png)
 ![通用设置 · General settings](images/prefs-night-general.png)
 

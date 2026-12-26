@@ -1852,7 +1852,7 @@ fn renderer_watch_retries_only_for_a_stable_display_change() {
 fn run() -> eframe::Result<()> {
     // 自动重启或「立即重启」拉起的新进程：先等旧进程退出，再做单实例检查。
     diagnostics::wait_for_previous_instance();
-    // 单实例（与原版同名互斥体）
+    // 纯音乐版使用独立的单实例互斥体。
     #[cfg(windows)]
     if !dynamic_island::tray::single_instance() {
         // A manual launch can beat recovery. It must keep its own focus.

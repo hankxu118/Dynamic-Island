@@ -58,6 +58,9 @@ In the taskbar, the island stays put while you drag a corner to resize the playe
 自动识别 Apple Music、Spotify、网易云音乐、QQ 音乐、酷狗音乐、酷我音乐、汽水音乐和波点音乐。<br>
 Auto-detection covers Apple Music, Spotify, NetEase Cloud Music, QQ Music, KuGou, Kuwo Music, Soda Music and BoDian Music.
 
+播放器支持时，可以直接切换随机或循环播放。网易云音乐的当前队列可用时，也可以在岛上选歌。<br>
+Switch shuffle and repeat on supported players. Pick a song from the island when the current NetEase queue is available.
+
 点句重听需要播放器支持跳转。逐字高亮保留原有节奏和停顿，仅有整句时间时按文字长度估算。<br>
 Replay requires seeking support. Highlighting follows word timings, or estimates progress from line timings and text width.
 
@@ -66,6 +69,10 @@ Replay requires seeking support. Highlighting follows word timings, or estimates
 **找不到播放器？ · Missing a player?**<br>
 右键打开「设置 → 音乐与歌词」，选择「添加应用」。网页播放需要开启「浏览器音乐」。<br>
 Right-click the island and open Settings → Music & Lyrics → Add App. For web players, turn on Browser music.
+
+**网易云能识别歌曲，却没有歌词？ · NetEase shows the song without lyrics?**<br>
+点「重新查找」。如果播放器没给出歌曲 ID，灵动岛会尝试用歌名、歌手和时长在本机播放队列里找唯一匹配。一起听时，两台电脑各自查词。<br>
+Select Retry. If the song ID is missing, the island looks for a unique title, artist and duration match in the local queue. Each listener looks up lyrics independently.
 
 **歌词慢了半拍？ · Lyrics out of sync?**<br>
 在「音乐与歌词」开启「自动校准歌词」。仍有偏差时，歌词慢了调大「时间偏移」，快了调小。<br>

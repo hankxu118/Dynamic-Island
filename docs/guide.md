@@ -15,6 +15,14 @@
 | 间奏 · Interludes | 歌词间隙显示当前播放器的声纹，可用性取决于音频输出设备。 | A live waveform appears between verses when the output device reports the player’s audio level. |
 | 校准 · Timing | 在「设置 → 音乐与歌词」开启自动校准或微调时间偏移。 | Open Settings → Music & Lyrics for automatic sync or manual timing adjustments. |
 
+## 本机数据 · Local data
+
+设置、缓存和诊断记录保存在 `%APPDATA%\DynamicIsland`。首次升级会沿用可识别的旧音乐版偏好。已有新配置时不会覆盖，旧目录保留供回退。<br>
+Settings, caches and diagnostics live in `%APPDATA%\DynamicIsland`. The first launch imports recognized music preferences only if the new profile has no settings. The old profile is left intact.
+
+遇到「暂无歌词」时先点「重新查找」。如需排查，可在 Win + R 中输入 `%APPDATA%\DynamicIsland\diagnostics\lyrics.log`。日志可能包含歌名和歌手，分享前请只保留相关记录。<br>
+Select Retry if lyrics are missing. To investigate, open `%APPDATA%\DynamicIsland\diagnostics\lyrics.log` from Win + R. Logs can contain track titles and artist names. Share only the relevant lines.
+
 歌词和跳转功能取决于歌曲与播放器。查询歌词或封面时，应用可能向音乐服务发送歌名和歌手信息。设置和缓存保存在本机。
 
 Lyrics and seeking depend on the track and player. Lyrics and cover searches may send track and artist names to music services. Settings and caches stay on your PC.
