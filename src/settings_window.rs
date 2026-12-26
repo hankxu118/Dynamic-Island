@@ -1,5 +1,13 @@
 use eframe::egui::{self,Pos2,Rect,Vec2};
 use std::{io::Read,path::PathBuf};
+#[cfg(windows)]
+#[path = "settings_caption.rs"]
+mod caption;
+
+pub(crate) fn title() -> String {
+    crate::tr!("{} 设置", "{} Settings"; crate::APP_NAME)
+}
+
 const MIN_SIZE:Vec2=egui::vec2(600.0,450.0);
 #[derive(Clone,Copy,Debug,PartialEq,serde::Serialize,serde::Deserialize)]
 struct Placement {position:[f32;2],size:[f32;2]}
@@ -22,7 +30,11 @@ fn fit(saved:Placement,areas:&[Area],frame:Vec2)->Option<Fit>{
 }
 
 #[derive(Default)]
-pub(crate) struct State {path:Option<PathBuf>,saved:Option<Placement>,current:Option<Placement>,opened:bool,dark:Option<bool>}
+pub(crate) struct State {
+    path:Option<PathBuf>,saved:Option<Placement>,current:Option<Placement>,opened:bool,dark:Option<bool>,
+    #[cfg(windows)]
+    caption: caption::Caption,
+}
 impl State {
     pub(crate) fn load()->Self{
         if cfg!(test){return Self::default();}
@@ -37,8 +49,13 @@ impl State {
     }
     pub(crate) fn open(&mut self)->bool{let first=!self.opened;self.opened=true;first}
     pub(crate) fn apply_theme(&mut self,ctx:&egui::Context,dark:bool){
-        if self.dark.replace(dark)!=Some(dark) {
+        let changed=self.dark.replace(dark)!=Some(dark);
+        if changed {
             ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(if dark{egui::SystemTheme::Dark}else{egui::SystemTheme::Light}));
+        }
+        #[cfg(windows)]
+        if ctx.viewport_id()==crate::app::App::settings_viewport_id() {
+            self.caption.update(ctx,dark,changed);
         }
     }
     pub(crate) fn restore(&self,ctx:&egui::Context)->bool{
@@ -132,7 +149,7 @@ mod tests {
     }
     #[test]
     fn settings_window_records_normal_geometry_and_writes_only_at_close(){
-        let path=std::env::temp_dir().join(format!("daozai-settings-window-{}.json",std::process::id()));
+        let path=std::env::temp_dir().join(format!("dynamic-island-settings-window-{}.json",std::process::id()));
         let mut state=State{path:Some(path.clone()),..Default::default()};assert!(state.open());assert!(!state.open());
         let ctx=egui::Context::default();let id=egui::ViewportId::from_hash_of("settings-memory-test");
         let observe=|state:&mut State,minimized,maximized|{
@@ -147,7 +164,7 @@ mod tests {
     }
     #[test]
     fn invalid_window_records_fall_back_without_rewriting_them(){
-        let path=std::env::temp_dir().join(format!("daozai-invalid-window-{}.json",std::process::id()));
+        let path=std::env::temp_dir().join(format!("dynamic-island-invalid-window-{}.json",std::process::id()));
         for bytes in [b"invalid".to_vec(),b"{\"position\":[0,0],\"size\":[-1,560]}".to_vec(),vec![b' ';4097]]{
             std::fs::write(&path,&bytes).unwrap();let state=State::load_at(path.clone());assert!(state.saved.is_none());drop(state);
             assert_eq!(std::fs::read(&path).unwrap(),bytes);
@@ -185,7 +202,7 @@ mod tests {
             DefWindowProcW(hwnd, msg, wp, lp)
         }
 
-        let class = w!("DaozaiWin11DpiWorkaroundTest");
+        let class = w!("DynamicIslandWin11DpiWorkaroundTest");
         unsafe {
             let _ = RegisterClassW(&WNDCLASSW {
                 lpfnWndProc: Some(mock_winit_proc),

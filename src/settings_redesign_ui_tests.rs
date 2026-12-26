@@ -19,7 +19,7 @@ impl SettingsSearchUi {
         h.app.settings.settings_theme = theme;
         h.app.open_settings();
         h.ctx.set_embed_viewports(false);
-        let preview = std::env::var_os("DAOZAI_SETTINGS_SEARCH_PREVIEW").map(|path| {
+        let preview = std::env::var_os("DYNAMIC_ISLAND_SETTINGS_SEARCH_PREVIEW").map(|path| {
             (path.into(), crate::preview_raster::Raster::new(size[0] as usize, size[1] as usize))
         });
         let mut ui = Self {
@@ -190,7 +190,7 @@ fn music_island_settings_appearance_navigation_and_persistence() {
             assert!(r.height()>=28.0 && r.width()>=28.0);
             if i==0 {assert!(r.center().y<85.0);}
         }
-        for label in ["插件","日程","邮件","岛仔","待办与置物","页面管理"] {assert!(ui.pref_label(label).is_none(),"{label}");}
+        for label in ["插件","日程","邮件","旧版功能","待办与置物","页面管理"] {assert!(ui.pref_label(label).is_none(),"{label}");}
         let find_switch=|ui:&SettingsSearchUi|ui.pref_toggle("在灵动岛显示音乐").center();
         let previous=ui.h.app.settings.lyric_delay_ms;
         for enabled in [false,true] {
@@ -893,3 +893,55 @@ fn floating_settings_map_tracks_grip_and_returns_to_the_selected_edge() {
 
 #[path = "music_source_ui_tests.rs"]
 mod music_sources;
+
+
+#[cfg(windows)]
+#[test]
+fn music_settings_caption_and_navigation_share_the_original_palette_at_every_scale() {
+    use crate::locale::Language::{Chinese,English};
+    use crate::settings_theme::SettingsTheme::{Light,Dark};
+    use egui::Color32;
+    let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    for (theme,tag,edge,base) in [
+        (Light,"light",Color32::from_rgb(0xd3,0xd9,0xe3),Color32::from_rgb(0xf3,0xf4,0xf6)),
+        (Dark,"dark",Color32::from_rgb(0x32,0x36,0x3d),Color32::from_rgb(0x17,0x19,0x1d)),
+    ] {
+        let chrome=crate::settings_theme::chrome(theme==Dark);
+        for scale in [1.0,1.25,1.5,1.75,2.0] {
+            let narrow=scale==1.25 || scale==2.0;
+            let size=if narrow {[600,450]} else {[774,590]};
+            let mut ui=SettingsSearchUi::at_size(if narrow {English}else{Chinese},theme,size);
+            ui.scale=scale;
+            ui.h.app.settings_tab=crate::extras::SETTINGS_TAB_POSITION;
+            let far=egui::pos2(size[0] as f32,size[1] as f32);
+            // Switch back and forth on the same viewport, including the icon-only rail.
+            for side in [true,false] {
+                ui.h.app.settings.player.settings_sidebar=side;
+                for _ in 0..4 {ui.frame(Vec::new());}
+                assert_eq!(ui.rendered_scale,scale);
+                let full=ui.h.shapes.iter().filter_map(|s|match &s.shape {
+                    egui::Shape::Rect(r) if r.rect.max==far => Some(r),
+                    _=>None,
+                }).collect::<Vec<_>>();
+                let layer=|colour| *full.iter().find(|r|r.fill==colour)
+                    .unwrap_or_else(||panic!("Missing {colour:?} at {scale}x, side={side}, theme={tag}"));
+                let rail=layer(chrome);
+                assert_eq!(rail.rect.min,Pos2::ZERO);
+                let outer=layer(edge);
+                let inner=layer(base);
+                let boundary=if side {if narrow {72.0} else {194.0}} else {0.0};
+                let expected_x=(boundary*scale).round();
+                assert!((outer.rect.left()*scale-expected_x).abs()<0.01);
+                assert_eq!(outer.rect.top()==0.0,side);
+                let inset=(inner.rect.min-outer.rect.min)*scale;
+                assert!((inset.x-if side{1.0}else{0.0}).abs()<0.01 && (inset.y-1.0).abs()<0.01);
+                let radius=if side {12} else {0};
+                assert_eq!(outer.corner_radius,egui::CornerRadius{nw:radius,sw:radius,ne:0,se:0});
+                if scale==1.5 {
+                    let layout=if side {"sidebar"} else {"top"};
+                    ui.capture(&format!("settings-{tag}-{layout}.png"));
+                }
+            }
+        }
+    }
+}

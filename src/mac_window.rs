@@ -1,6 +1,6 @@
 //! Settings navigation: a light floating bar or a sidebar below the native Windows caption.
 use super::*;
-use super::mac::{self,color,focus_ring,ink,label_at,label_fit,line,request_reveal,secondary};
+use super::mac::{self,color,focus_ring,ink,label_at,label_fit,request_reveal,secondary};
 use egui::{pos2,vec2,Ui,Pos2,Stroke,StrokeKind,Sense};
 
 /// The island keeps its place while the page scrolls below it.
@@ -269,6 +269,23 @@ fn navigation(ui:&Ui,center:Pos2,tab:usize,widths:[f32;4],size:f32)->Option<Hit>
     hit
 }
 
+/// The page as one sheet on the window colour. Beside the sidebar its left
+/// corners are round, with a fine edge at the top and left only. Below the top
+/// bar it spans the window with a single edge. Returns the area inside the edge.
+fn pane(ui:&Ui,rect:Rect,side:bool)->Rect {
+    let scale=ui.ctx().pixels_per_point();
+    let snap=|v:f32|(v*scale).round()/scale;
+    let px=1.0/scale;
+    let round=|r:u8|egui::CornerRadius{nw:r,ne:0,sw:r,se:0};
+    let outer=Rect::from_min_max(pos2(snap(rect.left()),snap(rect.top())),rect.max);
+    let inner=Rect::from_min_max(outer.min+vec2(if side{px}else{0.0},px),rect.max);
+    let (large,small)=if side{(12_u8,(12.0-px).round() as u8)}else{(0,0)};
+    // Two fills share the bottom, so the edge fades out in the lower corner.
+    ui.painter().rect_filled(outer,round(large),color(ui,0xd3d9e3,0x32363d));
+    ui.painter().rect_filled(inner,round(small),mac::base(ui));
+    inner
+}
+
 /// Width of the sidebar when only its icons fit.
 const RAIL:f32=72.0;
 
@@ -447,7 +464,8 @@ impl App {
         let ctx=ui.ctx().clone();
         let frame=ui.max_rect();
         // Windows draws and manages the caption, resizing and Snap.
-        ui.painter().rect_filled(frame,0.0,mac::base(ui));
+        // The caption uses the same colour, so both read as one surface.
+        ui.painter().rect_filled(frame,0.0,crate::settings_theme::chrome(ui.visuals().dark_mode));
         if !TABS.contains(&self.settings_tab) {self.settings_tab=1;}
         let history=egui::Id::new("island-settings-history");
         let mut nav=ctx.data(|d|d.get_temp::<History>(history)).unwrap_or_default();
@@ -464,6 +482,7 @@ impl App {
         let side=self.settings.player.settings_sidebar && !open;
         let (rail,named)=if side{side_width(ui,frame.width())}else{(0.0,false)};
         let area=Rect::from_min_max(pos2(frame.left()+rail,frame.top()),frame.max);
+        let sheet=pane(ui,Rect::from_min_max(pos2(area.left(),frame.top()+if side{0.0}else{HEADER}),frame.max),side);
         let content_w=(area.width()-if side{32.0}else{40.0}).min(FORM_WIDTH);
         let left=(area.center().x-0.5*content_w).round();
         let center=pos2(frame.center().x.round(),frame.top()+TOP+0.5*BAR);
@@ -547,8 +566,11 @@ impl App {
         let page=if open{usize::MAX}else{tab};
         let view=Rect::from_min_max(pos2(area.left(),frame.top()+if side{0.0}else{HEADER}),frame.max);
         let mut content=ui.new_child(egui::UiBuilder::new().id_salt(("panel",page)).max_rect(view).layout(egui::Layout::top_down(egui::Align::Min)));
-        content.set_clip_rect(view.intersect(ui.clip_rect()));
-        let scroll=egui::ScrollArea::vertical().id_salt(("island-scroll",page)).auto_shrink([false,false])
+        let clip=view.intersect(ui.clip_rect());
+        // Scrolled content stays inside the fine edge of the sheet.
+        let clip=clip.intersect(sheet);
+        content.set_clip_rect(clip);
+        egui::ScrollArea::vertical().id_salt(("island-scroll",page)).auto_shrink([false,false])
             .show(&mut content,|ui|{
                 let origin=ui.cursor().min;
                 let form=Rect::from_min_size(pos2(left,origin.y),vec2(content_w,10_000.0));
@@ -570,12 +592,6 @@ impl App {
                 let end=pos2(left+content_w,body.min_rect().bottom()+28.0);
                 ui.allocate_rect(Rect::from_min_max(origin,end),Sense::hover());
             });
-        // A hairline appears once content slides underneath the island.
-        let under=(scroll.state.offset.y/10.0).clamp(0.0,1.0);
-        if under>0.0 && !side {
-            ui.painter().hline(view.x_range(),view.top()-0.5,Stroke::new(1.0_f32,line(ui).gamma_multiply(under)));
-        }
-
         if let Some(entry)=chosen {
             nav.visit(&mut self.settings_tab,entry.tab);
             if let Some(name)=entry.setting {request_reveal(&ctx,name);}
