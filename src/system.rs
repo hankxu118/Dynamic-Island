@@ -366,6 +366,23 @@ mod fullscreen_follow_tests {
     }
 
     #[test]
+    fn fullscreen_cs2_guard_has_no_effect_on_the_visibility_preference() {
+        use crate::display_layout::{Bounds, Fullscreen};
+        let monitor = Bounds { left: 0, top: 0, right: 1280, bottom: 960 };
+        let settings = crate::model::Settings {
+            hide_fullscreen: false,
+            fullscreen_game_guard: true,
+            ..Default::default()
+        };
+        for (class, exe) in [("SDL_app", "cs2.exe"), ("", "CS2.EXE"), ("Valve001", "")] {
+            let game = game_window_hint(class, exe).expect("recognized game");
+            let activity = Fullscreen { monitor, game };
+            assert!(activity.guards_hover(&settings, Some(monitor)));
+            assert!(!activity.hides_island(&settings, Some(monitor), false));
+        }
+    }
+
+    #[test]
     fn fullscreen_game_hints_distinguish_borderless_games_from_video_and_editors() {
         assert_eq!(game_window_hint("UnrealWindow", ""), Some(true));
         assert_eq!(game_window_hint("UnityWndClass", "Example.exe"), Some(true));

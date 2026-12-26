@@ -12,6 +12,32 @@ mod diagnostics;
 mod display_recovery;
 mod graphics;
 
+// Some games switch display modes on the same HWND. Recheck once after the
+// mode settles, using the existing placement tick instead of polling z-order.
+#[cfg(windows)]
+#[derive(Default)]
+struct FullscreenOrder {
+    monitor: Option<dynamic_island::display_layout::Bounds>,
+    pending: bool,
+}
+
+#[cfg(windows)]
+impl FullscreenOrder {
+    fn needs_check(
+        &mut self,
+        monitor: Option<dynamic_island::display_layout::Bounds>,
+        changed: bool,
+        placement_tick: bool,
+    ) -> bool {
+        if changed || self.monitor != monitor {
+            self.monitor = monitor;
+            self.pending = monitor.is_some();
+            return true;
+        }
+        placement_tick && std::mem::take(&mut self.pending)
+    }
+}
+
 struct Shell {
     app: App,
     #[cfg(windows)]
@@ -60,7 +86,7 @@ struct Shell {
     #[cfg(windows)]
     hidden: bool,
     #[cfg(windows)]
-    visible_fullscreen: Option<dynamic_island::display_layout::Bounds>,
+    fullscreen_order: FullscreenOrder,
     #[cfg(windows)]
     native: Option<dynamic_island::native::Window>,
     #[cfg(windows)]
@@ -206,7 +232,7 @@ impl Shell {
             #[cfg(windows)]
             hidden: false,
             #[cfg(windows)]
-            visible_fullscreen: None,
+            fullscreen_order: FullscreenOrder::default(),
             #[cfg(windows)]
             native,
             #[cfg(windows)]
@@ -728,15 +754,16 @@ impl eframe::App for Shell {
                 .map(|d| d.bounds);
             let detect_games = self.app.settings.fullscreen_game_guard;
             let hide = self.app.settings.hide_fullscreen;
-            let sample = hide || detect_games || foreground_changed || refresh || was_fullscreen_hidden;
-            let activity = sample.then(|| dynamic_island::system::fullscreen(foreground_changed, detect_games)).flatten();
+            let changed = foreground_changed || display_changed;
+            let sample = hide || detect_games || changed || refresh || was_fullscreen_hidden;
+            let activity = sample.then(|| dynamic_island::system::fullscreen(changed, detect_games)).flatten();
             (self.hidden, game_guard) = self.app.update_fullscreen(activity, island);
             fullscreen_target = if hide {
                 None
             } else if sample {
                 activity.map(|a| a.monitor).filter(|screen| Some(*screen) == island)
             } else {
-                self.visible_fullscreen.filter(|screen| Some(*screen) == island)
+                self.fullscreen_order.monitor.filter(|screen| Some(*screen) == island)
             };
         }
         let mut env = self.env(ctx);
@@ -1076,11 +1103,13 @@ impl eframe::App for Shell {
             native_cost = now - native_start;
             window_timings = Some((timings, hover_start - repaint_start, now - hover_start));
             _frame.root_window_offset = native.paint_offset();
-            // Repair order once per transition. Never fight a game's z-order every frame.
             let target = fullscreen_target.filter(|_| !hidden_now && !env.screen_locked);
-            let entered = self.visible_fullscreen != target;
-            self.visible_fullscreen = target;
-            if !hidden_now && !env.screen_locked && (entered || foreground_changed || was_fullscreen_hidden) {
+            let check_order = self.fullscreen_order.needs_check(
+                target,
+                foreground_changed || was_fullscreen_hidden || (target.is_some() && display_changed),
+                refresh,
+            );
+            if check_order && !hidden_now && !env.screen_locked {
                 if let Some(monitor) = target {
                     native.restore_fullscreen_order(monitor);
                 } else if !self.app.settings.in_taskbar() {
@@ -1361,6 +1390,29 @@ fn schedule_repaint(ctx: &egui::Context, interval: Duration) {
 #[cfg(test)]
 mod repaint_tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn fullscreen_mode_switch_rechecks_once_even_with_the_same_window_and_resolution() {
+        use dynamic_island::display_layout::Bounds;
+        let screen = Some(Bounds { left: 0, top: 0, right: 1920, bottom: 1080 });
+        let mut order = FullscreenOrder::default();
+        assert!(!order.needs_check(None, false, true));
+        assert!(order.needs_check(screen, false, false));
+        assert!(!order.needs_check(screen, false, false));
+        assert!(order.needs_check(screen, false, true));
+        assert!(!order.needs_check(screen, false, true));
+        // A mode change can arrive on the placement tick without a focus change.
+        assert!(order.needs_check(screen, true, true));
+        assert!(order.needs_check(screen, false, true));
+        for _ in 0..20 {
+            assert!(!order.needs_check(screen, false, true));
+        }
+        assert!(order.needs_check(screen, true, false));
+        // Hiding the island, locking the screen or leaving full screen cancels the retry.
+        assert!(order.needs_check(None, false, false));
+        assert!(!order.needs_check(None, false, true));
+    }
 
     #[test]
     fn idle_repaint_never_delays_the_clock_or_input() {
